@@ -1,0 +1,62 @@
+{
+  "name": "league-draft-organizer",
+  "version": "1.0.0",
+  "description": "League of Legends coaching platform - Modular Draft Organizer with Fearless Draft support",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "test": "node --test",
+    "preview": "vite preview",
+    "index:draft": "node scripts/buildDraftTurnIndex.mjs",
+    "lab:draft": "node --max-old-space-size=8192 scripts/draftLab.mjs",
+    "lab:export": "node --max-old-space-size=8192 scripts/draftLab.mjs --export-policy",
+    "lab:export-signal-validation": "node scripts/draftLab.mjs --export-signal-validation-only",
+    "lab:calibrate-draft": "node --max-old-space-size=8192 scripts/draftHeuristicCalibration.mjs",
+    "lab:diagnose-meta": "node scripts/draftMetaGateDiagnostic.mjs",
+    "lab:train-outcome-model": "node scripts/buildDraftOutcomeModel.mjs",
+    "lab:review-audit": "node scripts/draftHeuristicCalibration.mjs --review-games 50 --review-only --review-artifact-dir .draft-lab/recommendation_review_audit && node scripts/auditDraftRecommendationBaseline.mjs --sample-size 5",
+    "lab:review-bundle": "node scripts/draftHeuristicCalibration.mjs --review-games 50 --review-only",
+    "data:event-catalog": "node scripts/eventCatalog.mjs",
+    "data:snapshots": "node scripts/buildSnapshots.mjs",
+    "data:champion-profiles": "node scripts/buildChampionOutcomeProfiles.mjs",
+    "data:player-profiles": "node scripts/buildPlayerOutcomeProfiles.mjs",
+    "data:role-resolution": "node scripts/buildRoleResolution.mjs",
+    "data:composition-profiles": "node scripts/buildCompositionOutcomeProfiles.mjs",
+    "data:win-condition-discovery": "node scripts/discoverWinConditions.mjs",
+    "data:execution-analytics": "node scripts/buildExecutionAnalytics.mjs"
+  },
+  "dependencies": {
+    "@duckdb/node-api": "^2.0.1-r.1",
+    "@floating-ui/react": "^0.27.20",
+    "@fontsource-variable/inter": "^5.3.1",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@number-flow/react": "^0.6.2",
+    "clsx": "^2.1.1",
+    "cmdk": "^1.1.1",
+    "fzstd": "^0.1.1",
+    "lenis": "^1.3.30",
+    "motion": "^15.0.2",
+    "onnxruntime-web": "^1.31.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "tailwindcss": "^4.3.5",
+    "zod": "^4.6.7",
+    "zustand": "^5.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^18.3.28",
+    "@types/react-dom": "^18.3.7",
+    "@vitejs/plugin-react": "^6.3.0",
+    "typescript": "^6.0.3",
+    "vite": "^8.3.8"
+  },
+  "browserslist": [
+    "> 0.5%, last 2 versions, not dead"
+  ],
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "private": true
+}

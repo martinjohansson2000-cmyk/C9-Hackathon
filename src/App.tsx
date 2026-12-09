@@ -1,0 +1,495 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useDraftConsole } from './hooks/useDraftConsole.ts';
+import { ChampionPool } from './components/ChampionPool.tsx';
+import { CoachDrawer } from './components/CoachDrawer.tsx';
+import { DraftBoard } from './components/DraftBoard.tsx';
+import { MatchDataHub } from './components/MatchDataHub.tsx';
+import { TeamMark } from './components/TeamMark.tsx';
+import type { TeamIdentity } from './components/TeamMark.tsx';
+import { getTeamsByRegion, REGIONS } from './data/teams.ts';
+import type { Team } from './data/teams.ts';
+import { championService } from './services/ChampionService.ts';
+import { gridDataService } from './services/GridDataService.ts';
+import { buildDraftDecision } from './services/DraftDecisionEngine.ts';
+import { planDraftScenarios } from './services/DraftScenarioPlanner.ts';
+import type { DraftScenarioInput } from './services/DraftScenarioPlanner.ts';
+import { buildDraftPickEvidence } from './services/DraftTurnHistory.ts';
+import { getDraftSetupValidationError } from './services/DraftSeriesState.ts';
+import { loadOptionalDraftPolicySnapshot } from './services/OptionalDraftPolicySnapshot.ts';
+import type { OptionalDraftPolicySnapshotLoadResult } from './services/OptionalDraftPolicySnapshot.ts';
+import type { DraftInsights } from './services/DraftAnalysis.ts';
+import type { Champion } from './types/Champion.ts';
+import type { GridGame, GridSeries } from './types/MatchData.ts';
+import type { SelectedPlayer, TeamSide } from './types/Draft.ts';
+
+const TEAMS_BY_REGION = getTeamsByRegion();
+
+type Workspace = 'draft' | 'hub';
+type CoachTab = 'pregame' | 'live' | 'review';
+
+function normalizedName(value: string) {
+  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function resolveGridTeam(team: TeamIdentity | undefined, teams: ReturnType<typeof gridDataService.getTeams>) {
+  if (!team) return undefined;
+  const names = [team.name, ...(team.aliases || [])].map(normalizedName);
+  return teams.find((candidate) => names.includes(normalizedName(candidate.name)));
+}
+
+function TeamSelect({
+  side,
+  value,
+  otherValue,
+  disabled,
+  onChange,
+}: {
+  side: TeamSide;
+  value: Team | null;
+  otherValue: Team | null;
+  disabled: boolean;
+  onChange: (value: Team | null) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [expandedRegions, setExpandedRegions] = useState<Record<string, boolean>>({});
+  const rootRef = useRef<HTMLDivElement>(null);
+  const normalizedQuery = query.trim().toLowerCase();
+
+  useEffect(() => {
+    if (!open) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && !rootRef.current?.contains(event.target)) setOpen(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [open]);
+
+  const chooseTeam = (team: Team | null) => {
+    onChange(team);
+    setOpen(false);
+    setQuery('');
+    setExpandedRegions({});
+  };
+
+  return (
+    <div ref={rootRef} className={`team-select-card ${side}${open ? ' is-open' : ''}`}>
+      <span className="team-select-topline mono">{side === 'blue' ? 'BLUE SIDE' : 'RED SIDE'} <i>·</i> {side === 'blue' ? 'FIRST PICK' : 'COUNTERPICK'}</span>
+      <button
+        type="button"
+        className="team-select-trigger"
+        aria-label={`${side} side team: ${value?.name || 'select team'}`}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        disabled={disabled}
+        onClick={() => setOpen((current) => !current)}
+      >
+        <span className="team-select-identity">
+          {value && <TeamMark team={value} />}
+          <span className="team-select-copy"><strong>{value?.name || 'SELECT TEAM'}</strong><small>{value?.region || 'Choose a region and team'}</small></span>
+          <span className="select-chevron" aria-hidden="true">⌄</span>
+        </span>
+      </button>
+      {open && <div className="team-select-menu" role="dialog" aria-label={`Select ${side} side team`}>
+        <label className="team-select-search-wrap">
+          <span className="visually-hidden">Search teams or regions</span>
+          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search teams or regions" autoFocus />
+        </label>
+        <div className="team-select-regions">
+          {REGIONS.map((region) => {
+            const teams = (TEAMS_BY_REGION[region] || []).filter((team) =>
+              `${team.name} ${team.region}`.toLowerCase().includes(normalizedQuery));
+            if (teams.length === 0) return null;
+            const expanded = expandedRegions[region] ?? normalizedQuery.length > 0;
+            return (
+              <section className="team-select-region" key={region}>
+                <button
+                  type="button"
+                  className="team-select-region-toggle mono"
+                  aria-expanded={expanded}
+                  onClick={() => setExpandedRegions((current) => ({ ...current, [region]: !expanded }))}
+                >
+                  <span>{region}</span><small>{teams.length}</small><span className={expanded ? 'region-caret is-expanded' : 'region-caret'} aria-hidden="true">⌄</span>
+                </button>
+                {expanded && <div className="team-select-options" role="listbox" aria-label={`${region} teams`}>
+                  {teams.map((team) => {
+                    const isOtherTeam = team.id === otherValue?.id;
+                    return (
+                      <button
+                        key={team.id}
+                        type="button"
+                        role="option"
+                        aria-selected={team.id === value?.id}
+                        disabled={isOtherTeam}
+                        className="team-select-option"
+                        onClick={() => chooseTeam(team)}
+                      >
+                        <TeamMark team={team} compact />
+                        <span>{team.name}</span>
+                        {team.id === value?.id && <span className="team-select-check" aria-hidden="true">✓</span>}
+                      </button>
+                    );
+                  })}
+                </div>}
+              </section>
+            );
+          })}
+          {normalizedQuery && !REGIONS.some((region) => (TEAMS_BY_REGION[region] || []).some((team) => `${team.name} ${team.region}`.toLowerCase().includes(normalizedQuery)))
+            && <p className="team-select-no-results">No teams match this search.</p>}
+        </div>
+        {value && <button type="button" className="team-select-clear" onClick={() => chooseTeam(null)}>CLEAR SELECTION</button>}
+      </div>}
+    </div>
+  );
+}
+
+function SetupScreen({
+  champions,
+  loadStatus,
+  blueTeam,
+  redTeam,
+  setBlueTeam,
+  setRedTeam,
+  draft,
+  onStart,
+  error,
+}: {
+  champions: Champion[];
+  loadStatus: 'loading' | 'ready' | 'failed';
+  blueTeam: Team | null;
+  redTeam: Team | null;
+  setBlueTeam: (value: Team | null) => void;
+  setRedTeam: (value: Team | null) => void;
+  draft: ReturnType<typeof useDraftConsole>;
+  onStart: () => void;
+  error: string | null;
+}) {
+  return (
+    <main className="setup-screen">
+      <div className="setup-ambient" aria-hidden="true" />
+      <section className="setup-content">
+        <div className="setup-heading">
+          <span className="eyebrow mono">COMPETITIVE DRAFT WORKSPACE · {champions.length || '—'} CHAMPIONS</span>
+          <h1>Set the matchup.</h1>
+          <p>Choose your teams and draft side. Then work through the live pick/ban sequence.</p>
+        </div>
+
+        <div className="matchup-grid">
+          <TeamSelect side="blue" value={blueTeam} otherValue={redTeam} disabled={false} onChange={setBlueTeam} />
+          <div className="matchup-divider"><span className="mono">VS</span><i /></div>
+          <TeamSelect side="red" value={redTeam} otherValue={blueTeam} disabled={false} onChange={setRedTeam} />
+        </div>
+
+        <div className="setup-options">
+          <div className="control-group">
+            <span className="control-label mono">FIRST PICK SIDE</span>
+            <div className="segmented-control">
+              {(['blue', 'red'] as const).map((side) => <button key={side} type="button" className={draft.firstPickSide === side ? `segment ${side} is-selected` : 'segment'} aria-pressed={draft.firstPickSide === side} onClick={() => draft.setFirstPickSide(side)}>{side.toUpperCase()} FIRST</button>)}
+            </div>
+          </div>
+          <div className="control-group">
+            <span className="control-label mono">COACHING PERSPECTIVE</span>
+            <div className="segmented-control">
+              {(['blue', 'red'] as const).map((side) => <button key={side} type="button" className={draft.coachingSide === side ? `segment ${side} is-selected` : 'segment'} aria-pressed={draft.coachingSide === side} onClick={() => draft.setCoachingSide(side)}>{side.toUpperCase()} SIDE</button>)}
+            </div>
+          </div>
+          <div className="control-group">
+            <span className="control-label mono">SERIES LENGTH</span>
+            <div className="segmented-control compact">
+              {([1, 3, 5] as const).map((length) => <button key={length} type="button" className={draft.seriesLength === length ? 'segment is-selected' : 'segment'} aria-pressed={draft.seriesLength === length} onClick={() => draft.setSeriesLength(length)}>{`BO${length}`}</button>)}
+            </div>
+          </div>
+        </div>
+
+        {error && <p className="setup-error" role="alert">{error}</p>}
+        <div className="setup-footer">
+          <p className="setup-source mono">{loadStatus === 'loading' ? 'LOADING CHAMPION CATALOG…' : loadStatus === 'failed' ? 'CHAMPION CATALOG UNAVAILABLE' : `DRAFT ORDER · ${draft.order.length} CANONICAL ACTIONS`}</p>
+          <button type="button" className="start-draft-btn" onClick={onStart} disabled={loadStatus !== 'ready' || !blueTeam || !redTeam}>
+            START DRAFT <span aria-hidden="true">→</span>
+          </button>
+        </div>
+      </section>
+    </main>
+  );
+}
+
+function App() {
+  const [champions, setChampions] = useState<Champion[]>([]);
+  const championIds = useMemo(() => champions.map(({ id }) => id), [champions]);
+  const draft = useDraftConsole(championIds);
+  const [loadStatus, setLoadStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const [insights, setInsights] = useState<DraftInsights | null>(null);
+  const [policySnapshotResult, setPolicySnapshotResult] = useState<OptionalDraftPolicySnapshotLoadResult | null>(null);
+  const [gridTeams, setGridTeams] = useState<ReturnType<typeof gridDataService.getTeams>>([]);
+  const [gridSeries, setGridSeries] = useState<GridSeries[]>([]);
+  const [gridGames, setGridGames] = useState<GridGame[]>([]);
+  const [lineups, setLineups] = useState<Record<string, SelectedPlayer[]>>({});
+  const [setupError, setSetupError] = useState<string | null>(null);
+  const [workspace, setWorkspace] = useState<Workspace>('draft');
+  const [coachOpen, setCoachOpen] = useState(false);
+  const [coachTab, setCoachTab] = useState<CoachTab>('live');
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      const loaded = await championService.loadChampions();
+      if (!active) return;
+      setChampions(loaded);
+      if (loaded.length === 0) {
+        setLoadStatus('failed');
+        return;
+      }
+      try {
+        await gridDataService.loadMetadata(loaded);
+        if (!active) return;
+        const teams = [...gridDataService.getTeams()];
+        setGridTeams(teams);
+        setGridSeries([...gridDataService.getSeries()]);
+        setGridGames([...gridDataService.getGames()]);
+        if (teams.length > 0) {
+          try {
+            const historicalInsights = await gridDataService.getDraftInsights(loaded);
+            if (active) setInsights(historicalInsights);
+          } catch {
+            if (active) setInsights(null);
+          }
+        }
+      } catch {
+        if (active) setInsights(null);
+      }
+      if (active) setLoadStatus('ready');
+    })();
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (championIds.length === 0) return;
+    let active = true;
+    void loadOptionalDraftPolicySnapshot(championIds)
+      .then((result) => { if (active) setPolicySnapshotResult(result); });
+    return () => { active = false; };
+  }, [championIds]);
+
+  const blueTeam = draft.blueTeam;
+  const redTeam = draft.redTeam;
+  const boardTeams = useMemo(() => ({
+    blue: blueTeam || { name: '', region: '' },
+    red: redTeam || { name: '', region: '' },
+  }), [blueTeam, redTeam]);
+  const blueGridTeam = resolveGridTeam(blueTeam || undefined, gridTeams);
+  const redGridTeam = resolveGridTeam(redTeam || undefined, gridTeams);
+  const gridTeamIds = useMemo(() => ({
+    ...(blueGridTeam ? { blue: blueGridTeam.teamId } : {}),
+    ...(redGridTeam ? { red: redGridTeam.teamId } : {}),
+  }), [blueGridTeam, redGridTeam]);
+  const playersBySide = useMemo(() => ({
+    blue: blueGridTeam ? lineups[blueGridTeam.teamId] || [] : [],
+    red: redGridTeam ? lineups[redGridTeam.teamId] || [] : [],
+  }), [blueGridTeam, lineups, redGridTeam]);
+  const rosterIds = useMemo(() => [...new Set([blueGridTeam?.teamId, redGridTeam?.teamId].filter((id): id is string => !!id))], [blueGridTeam, redGridTeam]);
+  const draftPickEvidence = useMemo(() => {
+    if (!insights?.draftTurnIndex || Object.keys(gridTeamIds).length === 0) return undefined;
+    return buildDraftPickEvidence(
+      insights.draftTurnIndex,
+      gridTeamIds,
+      draft.draftState.gameNumber,
+      championIds,
+    );
+  }, [championIds, draft.draftState.gameNumber, gridTeamIds, insights?.draftTurnIndex]);
+
+  useEffect(() => {
+    let active = true;
+    if (rosterIds.length === 0) {
+      setLineups({});
+      return () => { active = false; };
+    }
+    void Promise.all(rosterIds.map(async (teamId) => [teamId, await gridDataService.getLatestRoster(teamId)] as const))
+      .then((entries) => {
+        if (active) setLineups(Object.fromEntries(entries));
+      })
+      .catch(() => {
+        if (active) setLineups({});
+      });
+    return () => { active = false; };
+  }, [rosterIds]);
+
+  const championById = useMemo(() => new Map(champions.map((champion) => [champion.id, champion])), [champions]);
+  const decisionInput = useMemo<DraftScenarioInput | undefined>(() => {
+    if (!draft.series || !draft.activeGame || !champions.length || (draft.draftState.phase !== 'ban' && draft.draftState.phase !== 'pick')) {
+      return undefined;
+    }
+    const userSide = draft.draftState.userSide;
+    const opponentSide: TeamSide = userSide === 'blue' ? 'red' : 'blue';
+    const userTeamId = gridTeamIds[userSide];
+    const opponentTeamId = gridTeamIds[opponentSide];
+    const userRoster = userTeamId ? lineups[userTeamId] || [] : [];
+    const opponentRoster = opponentTeamId ? lineups[opponentTeamId] || [] : [];
+    const playerNames = Object.fromEntries([...userRoster, ...opponentRoster].map((player) => [player.playerId, player.name]));
+    const input: DraftScenarioInput = {
+      state: draft.draftState,
+      champions,
+      ...(insights ? { insights } : {}),
+      ...(insights?.draftTacticalEvidence ? { draftTacticalEvidence: insights.draftTacticalEvidence } : {}),
+      ...(draftPickEvidence ? { draftPickEvidence } : {}),
+      ...(policySnapshotResult?.snapshot ? { policySnapshot: policySnapshotResult.snapshot } : {}),
+      ...(userTeamId && insights?.teams[userTeamId] ? { userProfile: insights.teams[userTeamId] } : {}),
+      ...(opponentTeamId && insights?.teams[opponentTeamId] ? { opponentProfile: insights.teams[opponentTeamId] } : {}),
+      ...(userRoster.length ? { userRoles: userRoster.map((player) => player.role).filter(Boolean), userPlayerIds: userRoster.map((player) => player.playerId) } : {}),
+      ...(opponentRoster.length ? { opponentRoles: opponentRoster.map((player) => player.role).filter(Boolean), opponentPlayerIds: opponentRoster.map((player) => player.playerId) } : {}),
+      ...(Object.keys(playerNames).length ? { playerNames } : {}),
+      ...(Object.keys(gridTeamIds).length ? { teamIds: gridTeamIds } : {}),
+      teamNames: { blue: boardTeams.blue.name, red: boardTeams.red.name },
+    };
+    return input;
+  }, [boardTeams, champions, draft.activeGame, draft.draftState, draft.series, draftPickEvidence, gridTeamIds, insights, lineups, policySnapshotResult?.snapshot]);
+
+  const decisionContext = useMemo(() => {
+    if (!decisionInput) return { scenarios: [], decision: undefined };
+    const scenarios = planDraftScenarios(decisionInput);
+    return { scenarios, decision: buildDraftDecision(decisionInput, scenarios) };
+  }, [decisionInput]);
+
+  const policySnapshotStatus = policySnapshotResult?.reason;
+
+  const onStart = () => {
+    const validation = getDraftSetupValidationError(draft.blueTeam?.id, draft.redTeam?.id);
+    if (validation) {
+      setSetupError(validation === 'teams-must-differ' ? 'Select two different teams.' : 'Select both teams before starting.');
+      return;
+    }
+    if (!draft.start(championIds)) {
+      setSetupError('The draft cannot start until the champion catalog is available.');
+      return;
+    }
+    setSetupError(null);
+  };
+
+  const onTeamChange = (side: TeamSide, team: Team | null) => {
+    setSetupError(null);
+    draft.setTeam(side, team);
+  };
+
+  const canLockRecommendation = !!draft.activeGame
+    && draft.activeGame.status === 'drafting'
+    && draft.activeAction?.side === draft.coachingSide
+    && draft.activeAction?.type === decisionContext.decision?.actionType;
+  const resetSeries = () => {
+    setCoachOpen(false);
+    draft.reset();
+  };
+
+  return (
+    <div className="app-shell">
+      <header className="app-header">
+        <a className="brand" href="#draft-room" onClick={(event) => { event.preventDefault(); setWorkspace('draft'); }} aria-label="Rift Draft home">
+          <span className="brand-mark" aria-hidden="true" />
+          <span>RIFT <b>DRAFT</b></span>
+        </a>
+        <nav className="main-nav" aria-label="Main navigation">
+          <button type="button" className={workspace === 'draft' ? 'nav-button is-active' : 'nav-button'} onClick={() => setWorkspace('draft')}>Draft Room</button>
+          <button type="button" className={workspace === 'hub' ? 'nav-button is-active' : 'nav-button'} onClick={() => { setCoachOpen(false); setWorkspace('hub'); }}>Match Data Hub</button>
+        </nav>
+        <div className="header-meta mono"><span className="live-dot" />{draft.series ? `GAME ${draft.activeGameIndex + 1} · ${draft.draftState.phase.toUpperCase()}` : 'DRAFT CONSOLE'}</div>
+      </header>
+
+      <main className="app-main">
+        {workspace === 'hub'
+          ? <MatchDataHub series={gridSeries} games={gridGames} champions={champions} loading={loadStatus === 'loading'} />
+          : !draft.series
+            ? <div className="setup-workspace">
+              <SetupScreen
+                champions={champions}
+                loadStatus={loadStatus}
+                blueTeam={blueTeam}
+                redTeam={redTeam}
+                setBlueTeam={(value) => onTeamChange('blue', value)}
+                setRedTeam={(value) => onTeamChange('red', value)}
+                draft={draft}
+                onStart={onStart}
+                error={setupError}
+              />
+              <ChampionPool
+                champions={champions}
+                isAvailable={draft.isChampionAvailable}
+                isBanned={draft.isChampionBanned}
+                isPicked={draft.isChampionPicked}
+                onChoose={(id) => draft.activeAction && draft.applyAction(draft.activeAction.type, id)}
+                actionType={draft.activeAction?.type || 'pick'}
+                enabled={false}
+              />
+            </div>
+            : <div className="draft-workspace">
+              <div className="workspace-bar">
+                <div className="workspace-matchup">
+                  {blueTeam && <TeamMark team={blueTeam} compact />}
+                  <strong>{blueTeam?.name}</strong><span>VS</span><strong>{redTeam?.name}</strong>
+                  {redTeam && <TeamMark team={redTeam} compact />}
+                </div>
+                <div className="workspace-actions">
+                  <button type="button" className="quiet-button mono" onClick={draft.undo} disabled={!draft.activeGame || draft.activeGame.status !== 'drafting' || draft.draftState.history.length === 0}>UNDO</button>
+                  <button type="button" className="quiet-button reset-button mono" onClick={resetSeries}>RESET SERIES</button>
+                </div>
+              </div>
+
+              <div className="draft-board-area">
+                <DraftBoard
+                  state={draft.draftState}
+                  order={draft.order}
+                  currentAction={draft.activeAction}
+                  championById={championById}
+                  teams={boardTeams}
+                  playersBySide={playersBySide}
+                  game={draft.activeGame}
+                  series={draft.series}
+                  activeGameIndex={draft.activeGameIndex}
+                  onChooseGame={draft.chooseGame}
+                />
+              </div>
+
+              {draft.activeGame?.status === 'complete'
+                ? <section className="completed-state"><span className="eyebrow mono">GAME {draft.activeGame.gameNumber} COMPLETE</span><h2>Review the recorded draft.</h2><p>Choose another available game tab or open Coach for the action log.</p></section>
+                : <ChampionPool
+                  champions={champions}
+                  isAvailable={draft.isChampionAvailable}
+                  isBanned={draft.isChampionBanned}
+                  isPicked={draft.isChampionPicked}
+                  onChoose={(id) => draft.activeAction && draft.applyAction(draft.activeAction.type, id)}
+                  actionType={draft.activeAction?.type || 'pick'}
+                  enabled={draft.activeGame?.status === 'drafting' && !!draft.activeAction}
+                />}
+            </div>}
+      </main>
+
+      {workspace === 'draft' && (
+        <CoachDrawer
+          open={coachOpen}
+          onOpenChange={setCoachOpen}
+          tab={coachTab}
+          onTabChange={setCoachTab}
+          hasTeams={!!blueTeam && !!redTeam}
+          state={draft.draftState}
+          game={draft.activeGame || null}
+          teams={boardTeams}
+          insights={insights}
+          gridTeamIds={gridTeamIds}
+          lineups={lineups}
+          championById={championById}
+          decision={decisionContext.decision}
+          scenarios={decisionContext.scenarios}
+          policySnapshotStatus={policySnapshotStatus}
+          canLockRecommendation={canLockRecommendation}
+          onLock={(id) => draft.activeAction && draft.applyAction(draft.activeAction.type, id)}
+        />
+      )}
+    </div>
+  );
+}
+
+export default App;

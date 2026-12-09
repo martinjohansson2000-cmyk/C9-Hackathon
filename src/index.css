@@ -1,0 +1,163 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap');
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/jetbrains-mono";
+@import "./App.css";
+
+@theme {
+  --font-sans: 'Inter Variable', sans-serif;
+  --font-mono: 'JetBrains Mono Variable', monospace;
+
+  /* The Clean Dark Theme Tokens */
+  --color-void: #0a0a0c;
+  --color-surface: #121216;
+  --color-surface-2: #18181d;
+  --color-border-sub: rgba(255, 255, 255, 0.1);
+  --color-border-hi: rgba(255, 255, 255, 0.25);
+
+  --color-text-hi: #ffffff;
+  --color-text-mid: #e4e4e7;
+  --color-text-lo: #a1a1aa;
+
+  --color-team-blue: #42c7d4;
+  --color-team-red: #ef5967;
+  --color-gold: #c8aa6e;
+}
+
+@layer base {
+  body {
+    background-color: var(--color-void);
+    color: var(--color-text-hi);
+    font-family: var(--font-sans);
+    font-size: 15px;
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+/* Keep small utility labels readable against the dark surfaces. */
+.text-xs, .text-sm, .font-mono, .mono {
+  font-weight: 500;
+}
+
+small {
+  font-size: 11px;
+  font-weight: 500;
+}
+
+input {
+  color: var(--text);
+  font-size: 15px;
+}
+
+
+::placeholder {
+  color: var(--text-lo) !important;
+  opacity: 1;
+}
+
+a {
+  color: var(--text-mid);
+  text-decoration: none;
+}
+
+a:hover {
+  color: var(--text);
+}
+
+/* Active console readability and drawer constraints. */
+:root {
+  --bg: #0a0a0c;
+  --surface: #121216;
+  --surface-2: #18181d;
+  --border: rgba(255, 255, 255, 0.12);
+  --text: #ffffff;
+  --text-mid: #e4e4e7;
+  --text-lo: #a1a1aa;
+}
+
+body {
+  font-size: 15px;
+  overflow-x: hidden;
+}
+
+.text-xs { font-size: 14px !important; line-height: 1.5 !important; }
+.text-sm { font-size: 15px !important; line-height: 1.5 !important; }
+.text-\[9px\], .text-\[10px\], .text-\[11px\], .text-\[12px\] {
+  font-size: 13px !important;
+  line-height: 1.4 !important;
+}
+.font-mono, .text-xs, .text-sm, .uppercase, label {
+  font-weight: 500;
+}
+.text-gray-300, .text-gray-400, .text-gray-500, .text-gray-600,
+.text-zinc-300, .text-zinc-400, .text-zinc-500,
+.text-slate-300, .text-slate-400, .text-slate-500,
+.text-neutral-300, .text-neutral-400, .text-neutral-500,
+.text-text-lo, .text-text-tertiary {
+  color: #a1a1aa;
+}
+.text-text-mid, .text-text-secondary { color: #e4e4e7; }
+::placeholder { color: #a1a1aa; opacity: 1; }
+
+/* Preserve opacity-based disabled and locked states. */
+.coach-overlay {
+  position: fixed;
+  z-index: 200;
+  inset: 56px 0 0;
+  background: rgba(0, 0, 0, 0.65);
+  backdrop-filter: blur(8px);
+}
+.coach-drawer {
+  position: fixed;
+  z-index: 201;
+  inset: 56px 0 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
+.coach-close-tab {
+  position: absolute;
+  z-index: 10;
+  top: 50%;
+  left: 0;
+  transform: translateY(-50%);
+}
+.coach-content {
+  width: 100%;
+  max-width: 1400px;
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+  margin: 0 auto;
+}
+.coach-content .eyebrow,
+.coach-content .section-label,
+.coach-content .recommendation-rank,
+.coach-content .recommendation-score small,
+.coach-content .recommendation-role,
+.coach-content .recommendation-meta,
+.coach-content .data-caveat,
+.coach-content .empty-note,
+.coach-content .contribution-list li,
+.coach-content .contribution-list small,
+.coach-content .review-table th,
+.coach-content .review-table td,
+.coach-content .ban-boundary small {
+  font-size: 13px;
+}
+.coach-title .eyebrow,
+.coach-title strong,
+.coach-tab,
+.side-switch {
+  font-size: 13px;
+}
+.draft-slot > img.draft-pick-artwork {
+  object-position: center 20%;
+}
+
+@media (max-width: 700px) {
+  .coach-content { padding: 16px 11px 26px; }
+}

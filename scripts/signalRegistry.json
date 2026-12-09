@@ -1,0 +1,78 @@
+{
+  "schemaVersion": 1,
+  "target": "Held-out agreement with observed professional draft actions; not match wins, draft quality, or coaching value.",
+  "sourceReport": ".draft-lab/report_feature_importance.json",
+  "heldOutActions": 31820,
+  "fullModelTop3Agreement": 0.37554996857322437,
+  "metricDefinition": "Top-k gain is full-model agreement minus agreement with the signal ablated, in percentage points.",
+  "intervalMethod": "95% bootstrap intervals resample complete series; no multiple-comparison adjustment.",
+  "statusDefinitions": {
+    "keep": "Top-3 gain is positive and its reported interval excludes zero.",
+    "investigate": "Evidence is mixed or its interval includes zero; retain as a research candidate, not a proven gain.",
+    "reject": "Do not prioritize for this action-agreement target; this is not evidence the signal has no value for other tasks."
+  },
+  "signals": [
+    {
+      "id": "patch-pick-frequency",
+      "label": "Patch pick frequency",
+      "status": "keep",
+      "top3GainPercentagePoints": 1.5147705845380222,
+      "top3Interval95PercentagePoints": [1.1933631142310146, 1.8474264705882353]
+    },
+    {
+      "id": "draft-step-frequency",
+      "label": "Draft-step frequency",
+      "status": "keep",
+      "top3GainPercentagePoints": 1.0999371464487706,
+      "top3Interval95PercentagePoints": [0.8125399872040947, 1.3827160493827162]
+    },
+    {
+      "id": "role-eligibility",
+      "label": "Role eligibility",
+      "status": "keep",
+      "top3GainPercentagePoints": 0.9773727215587669,
+      "top3Interval95PercentagePoints": [0.7559598494353826, 1.2003780718336485]
+    },
+    {
+      "id": "player-champion-frequency",
+      "label": "Player champion frequency",
+      "status": "keep",
+      "top3GainPercentagePoints": 0.8988057825267126,
+      "top3Interval95PercentagePoints": [0.6182625237793279, 1.1976235146966854]
+    },
+    {
+      "id": "ally-pair-frequency",
+      "label": "Ally champion-pair frequency",
+      "status": "investigate",
+      "top3GainPercentagePoints": 0.07856693903205425,
+      "top3Interval95PercentagePoints": [-0.01865671641791045, 0.1747394236664623],
+      "top5GainPercentagePoints": 0.20113136392206354,
+      "top5Interval95PercentagePoints": [0.101716465352829, 0.30205655526992287]
+    },
+    {
+      "id": "without-all-outcome-profiles",
+      "label": "All outcome-profile inputs",
+      "status": "reject",
+      "top3GainPercentagePoints": 0.028284098051539752,
+      "top3Interval95PercentagePoints": [-0.012853470437017993, 0.06948831332912192],
+      "note": "Reject only as a priority for predicting the next pro action; preserve outcome analytics for their separate research and coaching uses."
+    },
+    {
+      "id": "champion-survival",
+      "label": "Champion survival / urgency",
+      "status": "investigate",
+      "top3GainPercentagePoints": 0.012570710245124461,
+      "top3Interval95PercentagePoints": [-0.01547029702970297, 0.040625],
+      "top1GainPercentagePoints": 0.031426775612822255,
+      "top1Interval95PercentagePoints": [0.009151921903599756, 0.05707038681039949]
+    },
+    {
+      "id": "champion-gold-profile",
+      "label": "Champion gold@15 profile",
+      "status": "reject",
+      "top3GainPercentagePoints": 0,
+      "top3Interval95PercentagePoints": [-0.025046963055729492, 0.024813895781637715]
+    }
+  ],
+  "maintenance": "Update this registry only from a new saved report_feature_importance.json, retaining the report path, held-out count, metric definition, and interval method for each evidence refresh."
+}
