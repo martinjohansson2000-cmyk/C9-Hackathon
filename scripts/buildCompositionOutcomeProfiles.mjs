@@ -5,6 +5,8 @@ import { getDraftApproachStyles } from '../src/services/DraftApproaches.ts';
 import { registerPipelineManifest } from './pipelineManifest.mjs';
 import { aggregateNumericRows } from './duckdbAnalytics.mjs';
 import { parseGridRosterRow } from '../src/core/ingestionSchemas.ts';
+import { parseCsvRows } from '../src/core/csv.ts';
+import { normalizeEntityName } from '../src/core/entityNormalization.ts';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const outputRoot = join(projectRoot, '.draft-lab');
@@ -38,28 +40,8 @@ registerPipelineManifest({
 });
 
 function mean(values) { return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null; }
-function parseCsvLine(line) {
-  const cells = [];
-  let cell = '', quoted = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const character = line[i];
-    if (character === '"' && quoted && line[i + 1] === '"') { cell += '"'; i += 1; }
-    else if (character === '"') quoted = !quoted;
-    else if (character === ',' && !quoted) { cells.push(cell); cell = ''; }
-    else cell += character;
-  }
-  cells.push(cell);
-  return cells;
-}
-function parseCsv(text) {
-  const [headerLine, ...lines] = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter(Boolean);
-  if (!headerLine) return [];
-  const headers = parseCsvLine(headerLine);
-  return lines.map(line => Object.fromEntries(headers.map((header, index) => [header, parseCsvLine(line)[index] ?? ''])));
-}
-function normalizedName(value) {
-  return String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
-}
+const parseCsv = (text) => parseCsvRows(text);
+const normalizedName = normalizeEntityName;
 function canMatchJobs(players, jobs) {
   const candidates = jobs.map(styles => players.filter(player => styles.some(style => getDraftApproachStyles({ name: player.champion }).includes(style))));
   const visit = (index, usedRoles) => {

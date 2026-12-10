@@ -3,6 +3,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { registerPipelineManifest } from './pipelineManifest.mjs';
 import { enumerateRoleAssignments, normalizeDraftRole } from '../src/core/draftCore.ts';
+import { parseCsvRows } from '../src/core/csv.ts';
+import { normalizeEntityName } from '../src/core/entityNormalization.ts';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const dataRoot = resolve(process.env.STL_DATA_DIR || join(projectRoot, 'src', 'stl-hackathon-2026-grid-starter-main', 'stl-hackathon-2026-grid-starter-main'));
@@ -25,30 +27,8 @@ registerPipelineManifest({
   outputs: [{ name: 'Role resolution', path: outputPath }],
 });
 
-function parseCsvLine(line) {
-  const cells = [];
-  let cell = '', quoted = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const character = line[i];
-    if (character === '"' && quoted && line[i + 1] === '"') { cell += '"'; i += 1; }
-    else if (character === '"') quoted = !quoted;
-    else if (character === ',' && !quoted) { cells.push(cell); cell = ''; }
-    else cell += character;
-  }
-  cells.push(cell);
-  return cells;
-}
-
-function parseCsv(text) {
-  const [headerLine, ...lines] = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter(Boolean);
-  if (!headerLine) return [];
-  const headers = parseCsvLine(headerLine);
-  return lines.map(line => Object.fromEntries(headers.map((header, i) => [header, parseCsvLine(line)[i] ?? ''])));
-}
-
-function normalizedName(value) {
-  return String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
-}
+const parseCsv = (text) => parseCsvRows(text);
+const normalizedName = normalizeEntityName;
 
 function normalizeRole(value) {
   return normalizeDraftRole(String(value ?? ''));
@@ -304,8 +284,10 @@ async function buildRoleResolution() {
 
   const resolution = {
     version: 1,
+    scope: 'retrospective role inference from completed-game rosters and match observations; not pre-draft announced lineup data',
     source: 'historical ordered roster slots, champion-role usage priors, partial item observations, and one-role-per-team matching',
-    assumptions: ['Active GRID roster rows retain team player order; historical row positions map to Top/Jungle/Mid/Bot/Support.', 'Champion usage priors are learned from earlier roster rows; current patch champion tags are validation-only.', 'Inventory observations are partial; absence of an item is not negative evidence.'],
+    assumptions: ['Active GRID roster rows retain team player order; historical row positions map to Top/Jungle/Mid/Bot/Support.', 'These are post-game roster rows; GRID does not provide a pre-draft roster-announcement timestamp.', 'Champion usage priors are learned from earlier roster rows; current patch champion tags are validation-only.', 'Inventory observations are partial; absence of an item is not negative evidence.'],
+    limitations: ['The ordered-roster role mapping is a proxy and can mislabel substitutions, reordered rows, or flex assignments.', 'Role posterior probabilities are descriptive model support, not calibrated lane probabilities.', 'Item evidence is partial and role coverage depends on the archive fields available for each game.'],
     threshold: RESOLVE_THRESHOLD,
     summary,
     games: resultGames,

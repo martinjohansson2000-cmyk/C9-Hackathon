@@ -104,6 +104,7 @@ body {
   position: fixed;
   z-index: 200;
   inset: 56px 0 0;
+  top: var(--coach-header-offset, 56px);
   background: rgba(0, 0, 0, 0.65);
   backdrop-filter: blur(8px);
 }
@@ -111,6 +112,7 @@ body {
   position: fixed;
   z-index: 201;
   inset: 56px 0 0;
+  top: var(--coach-header-offset, 56px);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -131,6 +133,7 @@ body {
   flex: 1 1 auto;
   overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
   margin: 0 auto;
 }
 .coach-content .eyebrow,

@@ -6,6 +6,7 @@ import {
   empiricalBayesMean,
   getDraftSequence,
   getCandidateRoleFitProbability,
+  shrinkMean,
   rankCounterfactualBanTargets,
   rerankCandidateSet,
   requireChampionCatalogIds,
@@ -137,6 +138,13 @@ test('empirical Bayes shrinks a sparse sample toward its prior more than repeate
   assert.ok(repeated > sparse);
   assert.ok(repeated < 0.8);
   assert.equal(empiricalBayesMean(0, 0, 0.25, 4), 0.25);
+});
+
+test('generic mean shrinkage preserves continuous values and regresses sparse samples to baseline', () => {
+  assert.equal(shrinkMean(20, 1, 10, 4), 12);
+  assert.equal(shrinkMean(20, 0, 10, 4), 10);
+  assert.equal(shrinkMean(20, 1, 10, 0), 20);
+  assert.throws(() => shrinkMean(20, -1, 10, 4), RangeError);
 });
 
 test('weighted score components produce the same additive total and evidence points', () => {

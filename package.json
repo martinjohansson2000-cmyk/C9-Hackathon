@@ -19,6 +19,7 @@
     "lab:review-bundle": "node scripts/draftHeuristicCalibration.mjs --review-games 50 --review-only",
     "data:event-catalog": "node scripts/eventCatalog.mjs",
     "data:snapshots": "node scripts/buildSnapshots.mjs",
+    "data:replay-bundles": "node scripts/buildReplayBundles.mjs",
     "data:champion-profiles": "node scripts/buildChampionOutcomeProfiles.mjs",
     "data:player-profiles": "node scripts/buildPlayerOutcomeProfiles.mjs",
     "data:role-resolution": "node scripts/buildRoleResolution.mjs",

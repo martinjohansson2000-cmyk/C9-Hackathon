@@ -89,7 +89,7 @@ weightedPicks / (weightedOpportunities + 2)
 
 The two-opportunity denominator shrinkage reduces a sparse turn observation. The explanatory text describes observed priority in comparable draft turns, not a verified action probability or win advantage.
 
-**Schema-version caveat:** the index builder writes `version: 3`, and `GridDataService` accepts version 3 (and requires the expected `turns`, `patchesByRecency`, and `objectiveGames` fields). The TypeScript `DraftTurnHistoryIndex` interface currently declares `version: 2`. The runtime JSON still flows through dynamically parsed data, but the interface version should be aligned with the generated schema. If the optional index is absent or fails validation, the live turn-priority input is omitted.
+The index builder and `GridDataService` now share `DRAFT_TURN_INDEX_VERSION` and validate the generated version-3 shape, including its timestamps, game counts, turn map, patch order, and objective observations. A stale version-2 or incomplete index is rejected, so live turn-priority evidence is omitted rather than being treated as current data.
 
 ## 2. Before the draft: what “pre-game” means today
 
@@ -155,7 +155,9 @@ Each value is a normalized signal (generally in `[0, 1]`). These weights are the
 - `openRoleFit` comes from the shared five-role assignment solver in `draftCore.ts`. It considers legal role assignments for already-locked champions and measures what fraction of the open-role assignment probability the candidate can fill. Multi-role candidates can support multiple assignments.
 - `rosterRoleFit` compares the champion's catalog roles with the selected roster's role labels. If no roster roles are available, a fallback value is used based on whether the champion has multiple catalog roles.
 
-The app does not pass explicit player-to-current-pick role assignments into this planner input. The GRID roster resolver supplies player role eligibility, but the live draft state does not associate an individual locked champion with a player; deriving that association from pick order would be a guess. Role probabilities therefore represent catalog-compatible assignment possibilities, not a claim that a particular player is locked to a lane.
+The app does not pass explicit player-to-current-pick role assignments into this planner input. The GRID roster resolver supplies player role eligibility, but the live draft state does not associate an individual locked champion with a player; deriving that association from pick order would be a guess. `DraftBoard` labels a role `LOCKED` when it is occupied in every maximum-coverage catalog assignment, `OPEN` when it is open in every assignment, and `FLEX` with the open-assignment share otherwise. `CoachDrawer` also explains the solver basis; these shares are not calibrated lane probabilities or player assignments.
+
+The Coach's data-support section separately shows team-to-GRID mapping/profile availability, current-patch and all-patch pick coverage, recency-weighted support, and turn-index availability/coverage. These counts describe the loaded source evidence, not confidence in the recommendation. An unmapped team, missing turn index, or unavailable profile is labeled as unavailable rather than shown as a zero preference.
 
 ### Composition and tactical signal (25%)
 
@@ -242,6 +244,12 @@ Research scripts are separate from the current app recommendation call:
 - `npm run lab:review-bundle` builds a held-out, per-turn human-review queue and a separate observed-action answer key. `DraftReview.ts` can aggregate reviewer ratings and explicit failure tags. Those ratings are human judgments, not inferred labels or model probabilities.
 
 The current `App.tsx` mounts only Draft Room and Match Data Hub, and its current Coach `REVIEW` tab is the action log described above. `scripts/draftLab.md` describes a Draft Review workspace, but that workspace is not mounted by this `App.tsx`; treat the review-bundle generator/service as a separate research workflow unless the UI is connected in a future change.
+
+### Replay and profile provenance
+
+`scripts/buildSnapshots.mjs` writes milestone snapshots with `observed` flags and `stateAgeSeconds`; its index now records coverage notes for stale observations, clock anomalies, and partial inventory. `ObjectiveTracker` provides dragon, elder, and Baron counters only; replay snapshot outcome metrics do not include Rift Herald, Void Grubs, or Atakhan. Outcome/profile reports remain retrospective and observational: role-resolution outputs disclose the post-game roster-row ordering proxy and lack of pre-draft announcement timestamps, while champion/player reports expose replay, mapping, role, and metric coverage counts. None of these outcome profiles are live pick-scoring inputs.
+
+GRID and imported-match CSV parsing now share `src/core/csv.ts`; legacy consumers opt into their previous BOM and cell-trimming behavior rather than silently changing row semantics. Entity matching and team slug creation share `src/core/entityNormalization.ts`; parser tests cover quoting, CRLF, empty values, and BOM handling.
 
 Historical evaluations are not interchangeable with human quality review. Top-k agreement asks whether the observed professional action appears near a ranking; it does not establish that the recommendation was defensible or that the professional action was optimal. Temperature calibration of an action ranking does not turn its score into match win probability.
 

@@ -1,17 +1,30 @@
 import { useMemo, useState } from 'react';
 import { gridDataService } from '../services/GridDataService.ts';
 import { getChampionIconUrl, handleChampionIconError } from '../services/ChampionService.ts';
-import { createSelectedTeam, filterGridSeries, getGridGameSides, groupGridGamesBySeries } from '../services/MatchDataPresentation.ts';
+import { createSelectedTeam, filterGridSeries, getGridGameSides, groupGridGamesBySeries, orderPlayersByDraftRole } from '../services/MatchDataPresentation.ts';
+import { CoachDrawer } from './CoachDrawer.tsx';
+import type { CoachSection } from './coachTabGuidance.ts';
 import type { Champion } from '../types/Champion.ts';
-import type { SelectedTeam, TeamSide } from '../types/Draft.ts';
+import type { DraftState, SelectedTeam, TeamSide } from '../types/Draft.ts';
+import type { DraftInsights } from '../services/DraftAnalysis.ts';
 import type { GridDraftLineup, GridGame, GridSeries } from '../types/MatchData.ts';
+import type { DraftMacroGame } from '../services/DraftTacticalAnalysis.ts';
 import { TeamMark } from './TeamMark.tsx';
+import { getMatchHubDataBoundary } from './draftFeedback.ts';
+import { buildMatchHubCoachContext } from './matchHubCoachContext.ts';
+import { ReplayStage } from './replay/ReplayStage.tsx';
+
+type LoadedReplayData = NonNullable<Awaited<ReturnType<typeof gridDataService.getReplayData>>>;
+const EMPTY_LINEUP: GridDraftLineup = { blue: [], red: [] };
 
 interface MatchDataHubProps {
   series: GridSeries[];
   games: GridGame[];
   champions: Champion[];
+  draftState: DraftState;
+  insights: DraftInsights | null;
   loading?: boolean;
+  macroGames?: DraftMacroGame[];
 }
 
 function gameKey(seriesId: string, gameNumber: number): string {
@@ -24,8 +37,13 @@ function GameLineup({ lineup, side, championById, team }: {
   championById: Map<number, Champion>;
   team: SelectedTeam;
 }) {
-  const picks = lineup[side].filter((pick) => championById.has(pick.championId));
-  const roleByPlayer = new Map((team.players || []).map((player) => [player.playerId, player.role]));
+  const picks = orderPlayersByDraftRole(lineup[side]
+    .filter((pick) => championById.has(pick.championId))
+    .map((pick) => ({
+      ...pick,
+      role: (team.players || []).find((player) => player.playerId === pick.playerId)?.role || pick.role,
+      roleCandidates: championById.get(pick.championId)?.roles,
+    })));
   const teamName = team.name || `${side.toUpperCase()} SIDE`;
 
   return (
@@ -39,7 +57,7 @@ function GameLineup({ lineup, side, championById, team }: {
         : picks.map((pick) => {
           const champion = championById.get(pick.championId);
           if (!champion) return null;
-          const role = roleByPlayer.get(pick.playerId) || pick.role;
+          const role = pick.role;
           return (
             <div className="hub-lineup-pick" key={`${pick.playerId}-${pick.championId}`}>
               <img src={getChampionIconUrl(champion)} alt="" onError={(event) => handleChampionIconError(event, champion)} />
@@ -55,12 +73,17 @@ function GameLineup({ lineup, side, championById, team }: {
   );
 }
 
-export function MatchDataHub({ series, games, champions, loading = false }: MatchDataHubProps) {
+export function MatchDataHub({ series, games, champions, draftState, insights, loading = false, macroGames = [] }: MatchDataHubProps) {
   const [query, setQuery] = useState('');
   const [selectedSeriesId, setSelectedSeriesId] = useState<string | null>(null);
   const [selectedGameKey, setSelectedGameKey] = useState<string | null>(null);
+  const [coachOpen, setCoachOpen] = useState(false);
+  const [coachTab, setCoachTab] = useState<CoachSection>('opponent');
   const [lineups, setLineups] = useState<Record<string, GridDraftLineup>>({});
   const [loadingGames, setLoadingGames] = useState<Record<string, boolean>>({});
+  const [replayData, setReplayData] = useState<Record<string, LoadedReplayData | null>>({});
+  const [loadingReplay, setLoadingReplay] = useState<Record<string, boolean>>({});
+  const [replayErrors, setReplayErrors] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const championById = useMemo(() => new Map(champions.map((champion) => [champion.id, champion])), [champions]);
   const gamesBySeries = useMemo(() => groupGridGamesBySeries(games), [games]);
@@ -71,36 +94,60 @@ export function MatchDataHub({ series, games, champions, loading = false }: Matc
   const selectedLineup = selectedGame && selectedGameKey ? lineups[selectedGameKey] : undefined;
   const selectedSides = selectedGame ? getGridGameSides(selectedGame) : null;
   const selectedTeams = useMemo(() => {
-    if (!selectedGame || !selectedLineup) return null;
+    if (!selectedGame) return null;
     const sides = getGridGameSides(selectedGame);
     return {
-      blue: createSelectedTeam(selectedGame, selectedLineup, 'blue', gridDataService.getTeamById(sides.blue.teamId)),
-      red: createSelectedTeam(selectedGame, selectedLineup, 'red', gridDataService.getTeamById(sides.red.teamId)),
+      blue: createSelectedTeam(selectedGame, selectedLineup || EMPTY_LINEUP, 'blue', gridDataService.getTeamById(sides.blue.teamId), new Map(champions.map((champion) => [champion.id, champion.roles]))),
+      red: createSelectedTeam(selectedGame, selectedLineup || EMPTY_LINEUP, 'red', gridDataService.getTeamById(sides.red.teamId), new Map(champions.map((champion) => [champion.id, champion.roles]))),
     };
-  }, [selectedGame, selectedLineup]);
+  }, [champions, selectedGame, selectedLineup]);
+  const coachContext = useMemo(() => selectedSeries && selectedGame && selectedTeams
+    ? buildMatchHubCoachContext(selectedSeries, selectedGame, selectedTeams)
+    : null, [selectedGame, selectedSeries, selectedTeams]);
+  const selectedReplay = selectedGameKey ? replayData[selectedGameKey] : undefined;
+  const selectedReplayLoading = selectedGameKey ? loadingReplay[selectedGameKey] || false : false;
+  const selectedReplayError = selectedGameKey ? replayErrors[selectedGameKey] : undefined;
+  const selectedMacroGame = selectedGame ? macroGames.find((entry) => entry.gameId === selectedGame.gameId) : undefined;
   const selectedWinner = selectedGame?.winnerTeamId === selectedGame?.team1Id ? selectedGame?.team1Name
     : selectedGame?.winnerTeamId === selectedGame?.team2Id ? selectedGame?.team2Name : '';
 
   const selectSeries = (item: GridSeries) => {
+    setCoachOpen(false);
     setSelectedSeriesId(item.seriesId);
     setSelectedGameKey(null);
+  };
+
+  const requestReplay = (item: GridSeries, game: GridGame, key: string) => {
+    if (loadingReplay[key]) return;
+    setLoadingReplay((current) => ({ ...current, [key]: true }));
+    setReplayErrors((current) => ({ ...current, [key]: '' }));
+    void gridDataService.getReplayData(item.seriesId, game.gameId)
+      .then((result) => setReplayData((current) => ({ ...current, [key]: result })))
+      .catch(() => setReplayErrors((current) => ({ ...current, [key]: 'The replay bundle could not be read or did not match this GRID game.' })))
+      .finally(() => setLoadingReplay((current) => ({ ...current, [key]: false })));
   };
 
   const selectGame = async (item: GridSeries, game: GridGame) => {
     const key = gameKey(item.seriesId, game.gameNumber);
     setSelectedSeriesId(item.seriesId);
     setSelectedGameKey(key);
-    if (lineups[key] || loadingGames[key]) return;
+    if (!lineups[key] && !loadingGames[key]) {
+      setLoadingGames((current) => ({ ...current, [key]: true }));
+      setErrors((current) => ({ ...current, [key]: '' }));
+      void gridDataService.getDraftLineup(item.seriesId, game.gameNumber)
+        .then((lineup) => setLineups((current) => ({ ...current, [key]: lineup })))
+        .catch(() => setErrors((current) => ({ ...current, [key]: 'GRID roster data could not be loaded.' })))
+        .finally(() => setLoadingGames((current) => ({ ...current, [key]: false })));
+    }
+    const replayUnavailable = replayData[key] === null || Boolean(replayErrors[key]);
+    if ((!Object.prototype.hasOwnProperty.call(replayData, key) || replayUnavailable) && !loadingReplay[key]) {
+      requestReplay(item, game, key);
+    }
+  };
 
-    setLoadingGames((current) => ({ ...current, [key]: true }));
-    setErrors((current) => ({ ...current, [key]: '' }));
-    try {
-      const lineup = await gridDataService.getDraftLineup(item.seriesId, game.gameNumber);
-      setLineups((current) => ({ ...current, [key]: lineup }));
-    } catch {
-      setErrors((current) => ({ ...current, [key]: 'GRID roster data could not be loaded.' }));
-    } finally {
-      setLoadingGames((current) => ({ ...current, [key]: false }));
+  const retrySelectedReplay = () => {
+    if (selectedSeries && selectedGame && selectedGameKey) {
+      requestReplay(selectedSeries, selectedGame, selectedGameKey);
     }
   };
 
@@ -110,7 +157,7 @@ export function MatchDataHub({ series, games, champions, loading = false }: Matc
         <div>
           <span className="eyebrow mono">RIFT DRAFT · RESEARCH</span>
           <h1>Match Data Hub</h1>
-          <p>Browse GRID series and inspect recorded game rosters. Draft chronology is not included in this view.</p>
+          <p>I can inspect GRID game metadata and rosters, then open a time-scrubbable replay when a local replay bundle is available.</p>
         </div>
         <label className="search-wrap hub-search">
           <span className="visually-hidden">Search GRID series and games</span>
@@ -189,12 +236,41 @@ export function MatchDataHub({ series, games, champions, loading = false }: Matc
                               <GameLineup lineup={selectedLineup} side="red" championById={championById} team={selectedTeams.red} />
                             </>}
                           </div>
-                          <p className="hub-data-boundary">GRID rosters identify players and champions, but do not provide chronological pick/ban actions here. This data is not a draft replay.</p>
+                          <p className="hub-data-boundary">{getMatchHubDataBoundary()}</p>
                         </>
                         : <p className="hub-details-status">No roster data is available for this game.</p>}
                 </>}
             </section>
           </div>}
+      {selectedGame && selectedTeams && <ReplayStage
+        game={selectedGame}
+        teams={selectedTeams}
+        lineup={selectedLineup || EMPTY_LINEUP}
+        championById={championById}
+        replayData={selectedReplay || null}
+        replayLoading={selectedReplayLoading}
+        replayError={selectedReplayError}
+        onRetryReplay={retrySelectedReplay}
+        macroGame={selectedMacroGame}
+      />}
+      {coachContext && <CoachDrawer
+        open={coachOpen}
+        onOpenChange={setCoachOpen}
+        tab={coachTab}
+        onTabChange={setCoachTab}
+        hasTeams
+        state={draftState}
+        game={null}
+        teams={coachContext.teams}
+        insights={insights}
+        gridTeamIds={coachContext.gridTeamIds}
+        lineups={coachContext.lineups}
+        championById={championById}
+        contextLabel={coachContext.label}
+        scenarios={[]}
+        canLockRecommendation={false}
+        onLock={() => undefined}
+      />}
       <footer className="hub-footer mono">SOURCE · GRID METADATA {series.length > 0 && `· ${series.length} SERIES`}</footer>
     </section>
   );

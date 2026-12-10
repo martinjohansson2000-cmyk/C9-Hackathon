@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { normalizeEntityName } from './core/entityNormalization.ts';
+import { getDraftPolicyRoleState } from './core/draftCore.ts';
 import { useDraftConsole } from './hooks/useDraftConsole.ts';
 import { ChampionPool } from './components/ChampionPool.tsx';
 import { CoachDrawer } from './components/CoachDrawer.tsx';
+import type { CoachSection } from './components/coachTabGuidance.ts';
 import { DraftBoard } from './components/DraftBoard.tsx';
 import { MatchDataHub } from './components/MatchDataHub.tsx';
 import { TeamMark } from './components/TeamMark.tsx';
@@ -25,16 +28,12 @@ import type { SelectedPlayer, TeamSide } from './types/Draft.ts';
 const TEAMS_BY_REGION = getTeamsByRegion();
 
 type Workspace = 'draft' | 'hub';
-type CoachTab = 'pregame' | 'live' | 'review';
-
-function normalizedName(value: string) {
-  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
-}
+type CoachTab = CoachSection;
 
 function resolveGridTeam(team: TeamIdentity | undefined, teams: ReturnType<typeof gridDataService.getTeams>) {
   if (!team) return undefined;
-  const names = [team.name, ...(team.aliases || [])].map(normalizedName);
-  return teams.find((candidate) => names.includes(normalizedName(candidate.name)));
+  const names = [team.name, ...(team.aliases || [])].map(normalizeEntityName);
+  return teams.find((candidate) => names.includes(normalizeEntityName(candidate.name)));
 }
 
 function TeamSelect({
@@ -321,6 +320,11 @@ function App() {
   }, [rosterIds]);
 
   const championById = useMemo(() => new Map(champions.map((champion) => [champion.id, champion])), [champions]);
+  const roleCatalog = useMemo(() => Object.fromEntries(champions.map(({ id, roles }) => [id, { roles }])), [champions]);
+  const roleStates = useMemo(() => ({
+    blue: getDraftPolicyRoleState(draft.draftState.picks.blue.map(({ championId }) => championId), roleCatalog),
+    red: getDraftPolicyRoleState(draft.draftState.picks.red.map(({ championId }) => championId), roleCatalog),
+  }), [draft.draftState.picks, roleCatalog]);
   const decisionInput = useMemo<DraftScenarioInput | undefined>(() => {
     if (!draft.series || !draft.activeGame || !champions.length || (draft.draftState.phase !== 'ban' && draft.draftState.phase !== 'pick')) {
       return undefined;
@@ -401,7 +405,7 @@ function App() {
 
       <main className="app-main">
         {workspace === 'hub'
-          ? <MatchDataHub series={gridSeries} games={gridGames} champions={champions} loading={loadStatus === 'loading'} />
+          ? <MatchDataHub series={gridSeries} games={gridGames} champions={champions} draftState={draft.draftState} insights={insights} loading={loadStatus === 'loading'} macroGames={insights?.macroGames} />
           : !draft.series
             ? <div className="setup-workspace">
               <SetupScreen
@@ -445,6 +449,7 @@ function App() {
                   currentAction={draft.activeAction}
                   championById={championById}
                   teams={boardTeams}
+                  roleStates={roleStates}
                   playersBySide={playersBySide}
                   game={draft.activeGame}
                   series={draft.series}

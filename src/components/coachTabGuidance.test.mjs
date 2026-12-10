@@ -1,0 +1,31 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { COACH_TABS, getCoachTabGuidance } from './coachTabGuidance.ts';
+
+test('Coach navigation puts Opponent first and preserves the Draft Approach tab', () => {
+  assert.deepEqual(COACH_TABS.map(({ id }) => id), ['opponent', 'approach', 'live', 'review']);
+  assert.equal(COACH_TABS[0].label, 'OPPONENT');
+  assert.equal(COACH_TABS[1].label, 'DRAFT APPROACH');
+});
+
+test('each tab explains how to unlock its content before teams are selected', () => {
+  const readiness = { hasTeams: false, gameStatus: null, actionCount: 0 };
+  assert.match(getCoachTabGuidance('opponent', readiness).message, /Choose Blue Side and Red Side/);
+  assert.match(getCoachTabGuidance('approach', readiness).message, /recorded draft history/);
+  assert.match(getCoachTabGuidance('live', readiness).message, /start the draft.*first action/);
+  assert.match(getCoachTabGuidance('review', readiness).message, /complete a draft game/);
+});
+
+test('Opponent and Draft Approach remain available after drafting begins while live analysis asks for an opening action', () => {
+  const readiness = { hasTeams: true, gameStatus: 'drafting', actionCount: 0 };
+  assert.equal(getCoachTabGuidance('opponent', readiness), null);
+  assert.equal(getCoachTabGuidance('approach', readiness), null);
+  assert.match(getCoachTabGuidance('live', readiness).message, /Lock in the opening pick or ban/);
+  assert.match(getCoachTabGuidance('review', readiness).message, /Complete this game/);
+});
+
+test('live analysis and review become available at their respective game states', () => {
+  assert.equal(getCoachTabGuidance('live', { hasTeams: true, gameStatus: 'drafting', actionCount: 1 }), null);
+  assert.equal(getCoachTabGuidance('review', { hasTeams: true, gameStatus: 'complete', actionCount: 20 }), null);
+  assert.match(getCoachTabGuidance('live', { hasTeams: true, gameStatus: 'complete', actionCount: 20 }).message, /game is complete/);
+});

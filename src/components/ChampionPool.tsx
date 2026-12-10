@@ -66,7 +66,7 @@ export function ChampionPool({
               </button>
             ))}
           </div>
-          <span className="pool-action mono">{enabled ? `${actionType.toUpperCase()} PHASE` : 'DRAFT LOCKED'}</span>
+          <span className="pool-action mono">{enabled ? `${actionType.toUpperCase()} PHASE` : 'START DRAFT TO LOCK PICKS'}</span>
         </div>
 
         <div className="champ-scroll-area">

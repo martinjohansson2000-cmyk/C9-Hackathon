@@ -8,6 +8,12 @@ import type { PlayerRoleHistory } from './roleAssignment.ts';
 import type { DraftInsights, TeamDraftProfile } from './DraftAnalysis.ts';
 import { buildDraftTacticalEvidence } from './DraftTacticalAnalysis.ts';
 import type { DraftMacroGame } from './DraftTacticalAnalysis.ts';
+import { isDraftTurnHistoryIndex } from './DraftTurnHistory.ts';
+import { parseCsvLine } from '../core/csv.ts';
+import { normalizeEntityName } from '../core/entityNormalization.ts';
+import { createReplayBuilder, isGameReplayBundle, type GameReplayBundle } from '../domain/replay/ReplayBundle.ts';
+import type { ReplayBuilder } from '../domain/replay/ReplayBuilder.ts';
+import type { ReplayLogEvent } from '../domain/replay/ReplayBundle.ts';
 
 const GRID_BASE_PATH = '/grid-data';
 const PATCH_RETENTION = 0.55;
@@ -28,12 +34,8 @@ export interface GridTeam {
   lastSeen?: string;
 }
 
-function normalizeTeamName(name: string): string {
-  return name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
-}
-
 function slugifyTeamName(name: string): string {
-  return normalizeTeamName(name);
+  return normalizeEntityName(name);
 }
 
 export class GridDataService {
@@ -47,6 +49,7 @@ export class GridDataService {
   private rostersPromise: Promise<Map<string, GridDraftLineup>> | null = null;
   private lineupPromise: Promise<Map<string, SelectedPlayer[]>> | null = null;
   private insightsPromise: Promise<DraftInsights> | null = null;
+  private readonly replayPromises = new Map<string, Promise<{ replay: ReplayBuilder; events: ReplayLogEvent[]; matchV5Timeline?: GameReplayBundle['matchV5Timeline'] } | null>>();
 
   loadMetadata(champions: Champion[]): Promise<void> {
     if (this.loaded || champions.length === 0) return Promise.resolve();
@@ -110,7 +113,7 @@ export class GridDataService {
   private parseSeriesCsv(text: string): GridSeries[] {
     const lines = text.trim().split('\n');
     if (lines.length < 2) return [];
-    const headers = lines[0].split(',');
+    const headers = parseCsvLine(lines[0].replace(/^\uFEFF/, ''), { trimCells: true });
     const series: GridSeries[] = [];
 
     for (let i = 1; i < lines.length; i++) {
@@ -132,7 +135,7 @@ export class GridDataService {
   private parseGamesCsv(text: string): GridGame[] {
     const lines = text.trim().split('\n');
     if (lines.length < 2) return [];
-    const headers = lines[0].split(',');
+    const headers = parseCsvLine(lines[0].replace(/^\uFEFF/, ''), { trimCells: true });
     const games: GridGame[] = [];
 
     for (let i = 1; i < lines.length; i++) {
@@ -142,9 +145,13 @@ export class GridDataService {
       const title = values[headers.indexOf('title')];
       if (title !== 'lol') continue;
 
+      const normalizedHeaders = headers.map((header) => header.replace(/[^a-z0-9]/gi, '').toLowerCase());
+      const matchIdColumn = normalizedHeaders.findIndex((header) => header === 'riotmatchid' || header === 'matchid');
+      const riotMatchId = matchIdColumn >= 0 ? values[matchIdColumn] : undefined;
       games.push({
         seriesId: values[headers.indexOf('series_id')],
         gameId: values[headers.indexOf('game_id')],
+        ...(riotMatchId ? { riotMatchId } : {}),
         gameNumber: parseInt(values[headers.indexOf('game_number')]) || 1,
         map: values[headers.indexOf('map')],
         patch: values[headers.indexOf('patch')],
@@ -167,7 +174,7 @@ export class GridDataService {
   private parseTeamsCsv(text: string): GridTeam[] {
     if (!text.trim()) return [];
     const lines = text.trim().split('\n');
-    const headers = lines[0].split(',');
+    const headers = parseCsvLine(lines[0].replace(/^\uFEFF/, ''), { trimCells: true });
     const sourceTeams: Array<GridTeam & { events: string }> = [];
 
     for (let i = 1; i < lines.length; i++) {
@@ -190,8 +197,8 @@ export class GridDataService {
     }
 
     const findSourceTeam = (name: string, aliases: string[] = []) => {
-      const names = new Set([name, ...aliases].map(normalizeTeamName));
-      return sourceTeams.find((team) => names.has(normalizeTeamName(team.name)));
+      const names = new Set([name, ...aliases].map(normalizeEntityName));
+      return sourceTeams.find((team) => names.has(normalizeEntityName(team.name)));
     };
     const toTeam = (entry: { name: string; region: string; aliases?: string[] }): GridTeam => {
       const source = findSourceTeam(entry.name, entry.aliases);
@@ -206,13 +213,13 @@ export class GridDataService {
 
     const currentTeams = CURRENT_TEAMS_2026.map(toTeam);
     const currentIds = new Set(currentTeams.map((team) => team.teamId));
-    const secondaryNames = new Set(SECONDARY_TEAMS_2026.map((team) => normalizeTeamName(team.name)));
+    const secondaryNames = new Set(SECONDARY_TEAMS_2026.map((team) => normalizeEntityName(team.name)));
     const secondaryTeams = SECONDARY_TEAMS_2026.map(toTeam);
     const lcsPromotionTeams = sourceTeams
       .filter((team) => {
         const events = team.events.toUpperCase();
         return events.includes('LCS PROMOTION') && !events.includes('LCS - SPLIT') &&
-          !currentIds.has(team.teamId) && !secondaryNames.has(normalizeTeamName(team.name));
+          !currentIds.has(team.teamId) && !secondaryNames.has(normalizeEntityName(team.name));
       })
       .map((team) => ({ ...team, region: 'Americas · LCS Tier 2' }));
 
@@ -228,7 +235,7 @@ export class GridDataService {
         })
         .then((text) => {
           const lines = text.split(/\r?\n/);
-          const headers = this.splitCsvLine(lines[0] || '');
+          const headers = this.splitCsvLine((lines[0] || '').replace(/^\uFEFF/, ''));
           const indexes = Object.fromEntries(headers.map((header, index) => [header, index]));
           const gameDates = new Map(this.games.map((game) => [game.gameId, game.startedAt]));
           const latestByTeam = new Map<string, { gameId: string; date: string; players: SelectedPlayer[] }>();
@@ -471,8 +478,7 @@ export class GridDataService {
             const response = await fetch(`${GRID_BASE_PATH}/derived/draft-turn-index.json`);
             if (!response.ok) return insights;
             const index = await response.json();
-            if (index?.version !== 3 || !index.turns || typeof index.turns !== 'object' || Array.isArray(index.turns)
-              || !Array.isArray(index.patchesByRecency) || !Array.isArray(index.objectiveGames)) return insights;
+            if (!isDraftTurnHistoryIndex(index)) return insights;
             const gameMetadataById = new Map(this.games.map((game) => [game.gameId, game]));
             const macroGames: DraftMacroGame[] = index.objectiveGames
               .filter((game: Partial<DraftMacroGame>) => game && typeof game.gameId === 'string'
@@ -505,23 +511,7 @@ export class GridDataService {
   }
 
   private splitCsvLine(line: string): string[] {
-    const result: string[] = [];
-    let current = '';
-    let inQuotes = false;
-
-    for (let i = 0; i < line.length; i++) {
-      const char = line[i];
-      if (char === '"') {
-        inQuotes = !inQuotes;
-      } else if (char === ',' && !inQuotes) {
-        result.push(current.trim());
-        current = '';
-      } else {
-        current += char;
-      }
-    }
-    result.push(current.trim());
-    return result;
+    return parseCsvLine(line, { trimCells: true });
   }
 
   getChampionByGridId(gridId: string): Champion | undefined {
@@ -595,6 +585,37 @@ export class GridDataService {
     const drafts = await this.rostersPromise;
     const draft = drafts.get(`${seriesId}:${gameNumber}`);
     return draft ? { blue: draft.blue.map((pick) => ({ ...pick })), red: draft.red.map((pick) => ({ ...pick })) } : { blue: [], red: [] };
+  }
+
+  async getReplayData(seriesId: string, gameId: string): Promise<{ replay: ReplayBuilder; events: ReplayLogEvent[]; source?: GameReplayBundle['source']; matchV5Timeline?: GameReplayBundle['matchV5Timeline'] } | null> {
+    const cacheKey = `${seriesId}:${gameId}`;
+    const cached = this.replayPromises.get(cacheKey);
+    if (cached) return cached;
+
+    const request = fetch(`${GRID_BASE_PATH}/replays/${encodeURIComponent(gameId)}.json`)
+      .then(async (response) => {
+        if (response.status === 404) {
+          this.replayPromises.delete(cacheKey);
+          return null;
+        }
+        if (!response.ok) throw new Error('Failed to load the GRID replay bundle');
+        const bundle: unknown = await response.json();
+        if (!isGameReplayBundle(bundle) || bundle.seriesId !== seriesId || bundle.gameId !== gameId) {
+          throw new Error('The GRID replay bundle does not match the selected game or schema');
+        }
+        return {
+          replay: createReplayBuilder(bundle),
+          events: bundle.events,
+          ...(bundle.source ? { source: bundle.source } : {}),
+          ...(bundle.matchV5Timeline ? { matchV5Timeline: bundle.matchV5Timeline } : {}),
+        };
+      })
+      .catch((error) => {
+        this.replayPromises.delete(cacheKey);
+        throw error;
+      });
+    this.replayPromises.set(cacheKey, request);
+    return request;
   }
 
   async getDraftPicks(seriesId: string, gameNumber: number): Promise<{ blue: number[]; red: number[] }> {

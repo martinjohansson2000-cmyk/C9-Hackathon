@@ -1,17 +1,38 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  DRAFT_TURN_INDEX_VERSION,
   buildDraftPickEvidence,
   describeDraftPickEvidence,
   getDraftPickSignal,
   getDraftTurnEvidenceKey,
+  isDraftTurnHistoryIndex,
 } from './DraftTurnHistory.ts';
+import { getDraftSequence } from '../core/draftCore.ts';
 
 const referenceTime = Date.parse('2026-03-01T00:00:00Z');
+let scoutingPickSlot = 0;
+const scoutingGame = {
+  seriesId: 'series-a',
+  gameId: 'game-a',
+  gameNumber: 1,
+  patch: '16.23',
+  startedAt: '2026-02-28T00:00:00Z',
+  actions: getDraftSequence('blue').map(({ side, type }, index) => ({
+    sequenceNumber: index + 1,
+    teamId: side === 'blue' ? 'team-a' : 'team-b',
+    side,
+    type,
+    championId: index + 1,
+    ...(type === 'pick' ? { pickSlot: ++scoutingPickSlot } : {}),
+  })),
+};
 const index = {
-  version: 2,
+  version: DRAFT_TURN_INDEX_VERSION,
   generatedAt: '2026-03-01T00:00:00Z',
   latestPatch: '16.23',
+  completedGames: 3,
+  indexedGames: 3,
   patchesByRecency: ['16.23', '16.22'],
   turns: {
     'team-a:blue:1:6': {
@@ -40,7 +61,38 @@ const index = {
       unknownAvailabilityPicks: { 1: 1 }, latestPickDates: {}, patches: {},
     },
   },
+  objectiveGames: [],
+  scoutingGames: [scoutingGame],
 };
+
+test('turn index v4 validates scouting chronology and retains v3 compatibility', () => {
+  assert.equal(DRAFT_TURN_INDEX_VERSION, 4);
+  assert.equal(isDraftTurnHistoryIndex(index), true);
+  assert.equal(isDraftTurnHistoryIndex({ ...index, version: 3, scoutingGames: undefined }), true);
+  assert.equal(isDraftTurnHistoryIndex({ ...index, scoutingGames: undefined }), false);
+  assert.equal(isDraftTurnHistoryIndex({ ...index, version: 2 }), false);
+  assert.equal(isDraftTurnHistoryIndex({ ...index, objectiveGames: undefined }), false);
+  assert.equal(isDraftTurnHistoryIndex({ ...index, completedGames: -1 }), false);
+  assert.equal(isDraftTurnHistoryIndex({ ...index, completedGames: 2, indexedGames: 3 }), false);
+
+  const turn = {
+    teamId: 'team-a', side: 'blue', gameNumber: 1, turnIndex: 6,
+    opportunities: 1, weightedOpportunities: 0.75,
+    blockedChampionCounts: {}, weightedBlockedChampionCounts: {},
+    pickedChampionCounts: { 1: 1 }, weightedPickedChampionCounts: { 1: 0.75 },
+    unknownAvailabilityPicks: {}, latestPickDates: { 1: '2026-02-28T00:00:00Z' }, patches: { 1: ['16.23'] },
+  };
+  assert.equal(isDraftTurnHistoryIndex({ ...index, turns: { 'team-a:blue:1:6': turn } }), true);
+  assert.equal(isDraftTurnHistoryIndex({ ...index, turns: { 'team-a:blue:1:6': { ...turn, blockedChampionCounts: null } } }), false);
+  assert.equal(isDraftTurnHistoryIndex({ ...index, turns: { 'team-a:blue:1:20': { ...turn, turnIndex: 20 } } }), false);
+  assert.equal(isDraftTurnHistoryIndex({ ...index, turns: { 'team-a:blue:1:7': turn } }), false);
+  const invalidScoutingGame = {
+    ...scoutingGame,
+    actions: scoutingGame.actions.map((action, actionIndex) => actionIndex === 6 ? { ...action, pickSlot: 2 } : action),
+  };
+  assert.equal(isDraftTurnHistoryIndex({ ...index, scoutingGames: [invalidScoutingGame] }), false);
+  assert.equal(isDraftTurnHistoryIndex({ ...index, scoutingGames: [scoutingGame, scoutingGame] }), false);
+});
 
 test('counts only the selected team, side, game and exact draft turn', () => {
   const evidence = buildDraftPickEvidence(index, { blue: 'team-a', red: 'team-b' }, 1, [1, 2, 3], referenceTime);

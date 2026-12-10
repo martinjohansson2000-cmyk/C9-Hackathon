@@ -14,11 +14,14 @@ const champions = [{
 
 const fixtures = {
   'series.csv': 'title,series_id,event,stage,scheduled_start,teams,file\nlol,series-1,Test Event,Final,2026-01-01T10:00:00Z,Team One;Team Two,series.csv',
-  'games.csv': 'title,series_id,game_id,game_number,map,patch,started_at,finished,winner_team_id,team1_id,team1_name,team1_side,team1_score,team2_id,team2_name,team2_side,team2_score\nlol,series-1,game-1,1,Summoner Rift,16.23,2026-01-01T10:00:00Z,True,team-1,team-1,Team One,blue,1,team-2,Team Two,red,0',
+  'games.csv': '\uFEFFtitle,series_id,game_id,riot_match_id,game_number,map,patch,started_at,finished,winner_team_id,team1_id,team1_name,team1_side,team1_score,team2_id,team2_name,team2_side,team2_score\nlol,series-1,game-1,KR_123,1,Summoner Rift,16.23,2026-01-01T10:00:00Z,True,team-1,team-1,Team One,blue,1,team-2,Team Two,red,0',
   'teams.csv': 'title,team_id,name,other_names,series_count,events,first_seen,last_seen\nlol,team-1,Team One,,1,Test Event,2026-01-01,2026-01-01',
   'rosters.csv': 'title,series_id,game_id,game_number,team_id,team_name,side,player_id,player_name,character_id,character_name,participation_status,role\nlol,series-1,game-1,1,team-1,Team One,blue,player-1,Player One,grid-champion,Test Champion,active,Top',
   'draft-turn-index.json': JSON.stringify({
-    version: 3,
+    version: 4,
+    generatedAt: '2026-01-01T10:00:00Z',
+    completedGames: 1,
+    indexedGames: 1,
     turns: {},
     patchesByRecency: ['16.23'],
     objectiveGames: [{
@@ -31,6 +34,7 @@ const fixtures = {
       weight: 1,
       objectives: [{ kind: 'dragon', teamId: 'team-1', atSeconds: 360 }],
     }],
+    scoutingGames: [],
   }),
 };
 
@@ -61,11 +65,82 @@ test('GRID game lineups preserve champion IDs, actual player tags, and lane labe
   try {
     const service = new GridDataService();
     await service.loadMetadata(champions);
+    assert.equal(service.getGames()[0].riotMatchId, 'KR_123');
     const lineup = await service.getDraftLineup('series-1', 1);
 
     assert.deepEqual(lineup.blue[0], { championId: 99, playerId: 'player-1', playerName: 'Player One', role: 'Top' });
     assert.deepEqual(lineup.red, []);
     assert.deepEqual(await service.getDraftPicks('series-1', 1), { blue: [99], red: [] });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('GRID replay bundles load by matching series and game identity, with missing bundles treated as unavailable', async () => {
+  const originalFetch = globalThis.fetch;
+  const bundle = {
+    version: 1,
+    seriesId: 'series-1',
+    gameId: 'game-1',
+    source: 'grid-series-state',
+    envelopes: [{ occurredAt: '2026-01-01T10:00:00Z', events: [{ type: 'update', seriesState: {
+      id: 'series-1',
+      games: [{ id: 'game-1', clock: { currentSeconds: 600 }, teams: [{ id: 'team-1', side: 'blue', netWorth: 1000 }] }],
+    } }] }],
+    events: [],
+    matchV5Timeline: {
+      matchId: 'KR_123',
+      positions: [{ participantId: 1, playerId: 'player-1', teamId: 'team-1', side: 'blue', gameSeconds: 30, x: 7435, y: 7490, xPct: 50, yPct: 50, source: 'match-v5' }],
+      eventPositions: [],
+    },
+  };
+  globalThis.fetch = async (input) => String(input).endsWith('/replays/game-1.json')
+    ? new Response(JSON.stringify(bundle), { status: 200 })
+    : new Response('', { status: 404 });
+
+  try {
+    const service = new GridDataService();
+    const loaded = await service.getReplayData('series-1', 'game-1');
+    assert.equal(loaded?.replay.atSeconds('game-1', 600)?.teams[0].netWorth, 1000);
+    assert.equal(loaded?.source, 'grid-series-state');
+    assert.equal(loaded?.matchV5Timeline?.positions[0].playerId, 'player-1');
+    assert.equal(loaded?.matchV5Timeline?.positions[0].xPct, 50);
+    assert.equal(await service.getReplayData('series-1', 'missing-game'), null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('a replay bundle that appears after an initial 404 can be loaded in the same session', async () => {
+  const originalFetch = globalThis.fetch;
+  let bundleAvailable = false;
+  let replayRequests = 0;
+  const bundle = { version: 1, seriesId: 'series-1', gameId: 'game-1', envelopes: [], events: [] };
+  globalThis.fetch = async (input) => {
+    if (!String(input).endsWith('/replays/game-1.json')) return new Response('', { status: 404 });
+    replayRequests += 1;
+    return bundleAvailable
+      ? new Response(JSON.stringify(bundle), { status: 200 })
+      : new Response('', { status: 404 });
+  };
+
+  try {
+    const service = new GridDataService();
+    assert.equal(await service.getReplayData('series-1', 'game-1'), null);
+    bundleAvailable = true;
+    assert.ok(await service.getReplayData('series-1', 'game-1'));
+    assert.equal(replayRequests, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('GRID replay loader rejects bundles that identify a different game', async () => {
+  const originalFetch = globalThis.fetch;
+  const bundle = { version: 1, seriesId: 'series-1', gameId: 'other-game', envelopes: [], events: [] };
+  globalThis.fetch = async () => new Response(JSON.stringify(bundle), { status: 200 });
+  try {
+    await assert.rejects(new GridDataService().getReplayData('series-1', 'game-1'), /does not match/);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -106,8 +181,46 @@ test('draft insights wait for shared GRID metadata and return patch, date and re
     assert.equal(insights.macroGames[0].gameNumber, 1);
     assert.equal(insights.macroGames[0].startedAt, '2026-01-01T10:00:00Z');
     assert.equal(insights.macroGames[0].patch, '16.23');
+    assert.deepEqual(insights.draftTurnIndex.scoutingGames, []);
     assert.deepEqual(insights.dateRange, { first: '2026-01-01T10:00:00Z', last: '2026-01-01T10:00:00Z' });
     assert.deepEqual(requests.map((url) => url.split('/').at(-1)), ['series.csv', 'games.csv', 'teams.csv', 'rosters.csv', 'draft-turn-index.json']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('GRID insights reject stale v2 turn indexes instead of attaching them to v3 profiles', async () => {
+  const originalFetch = globalThis.fetch;
+  const staleIndex = { ...JSON.parse(fixtures['draft-turn-index.json']), version: 2 };
+  const data = { ...fixtures, 'draft-turn-index.json': JSON.stringify(staleIndex) };
+  globalThis.fetch = async (input) => {
+    const file = Object.keys(data).find((name) => String(input).endsWith(name));
+    return file ? new Response(data[file], { status: 200 }) : new Response('', { status: 404 });
+  };
+
+  try {
+    const insights = await new GridDataService().getDraftInsights(champions);
+    assert.equal(insights.draftTurnIndex, undefined);
+    assert.equal(insights.macroGames, undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('GRID insights keep legacy v3 pick-index data usable while scouting refresh is unavailable', async () => {
+  const originalFetch = globalThis.fetch;
+  const legacyIndex = { ...JSON.parse(fixtures['draft-turn-index.json']), version: 3 };
+  delete legacyIndex.scoutingGames;
+  const data = { ...fixtures, 'draft-turn-index.json': JSON.stringify(legacyIndex) };
+  globalThis.fetch = async (input) => {
+    const file = Object.keys(data).find((name) => String(input).endsWith(name));
+    return file ? new Response(data[file], { status: 200 }) : new Response('', { status: 404 });
+  };
+
+  try {
+    const insights = await new GridDataService().getDraftInsights(champions);
+    assert.equal(insights.draftTurnIndex.version, 3);
+    assert.equal(insights.draftTurnIndex.scoutingGames, undefined);
   } finally {
     globalThis.fetch = originalFetch;
   }

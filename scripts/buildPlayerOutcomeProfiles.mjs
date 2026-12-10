@@ -4,6 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { registerPipelineManifest } from './pipelineManifest.mjs';
 import { aggregateNumericRows } from './duckdbAnalytics.mjs';
 import { parseGridRosterRow } from '../src/core/ingestionSchemas.ts';
+import { parseCsvRows } from '../src/core/csv.ts';
+import { empiricalBayesMean, shrinkMean } from '../src/core/draftCore.ts';
+import { normalizeEntityName } from '../src/core/entityNormalization.ts';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const dataRoot = resolve(process.env.STL_DATA_DIR || join(projectRoot, 'src', 'stl-hackathon-2026-grid-starter-main', 'stl-hackathon-2026-grid-starter-main'));
@@ -41,30 +44,8 @@ const ALL_METRICS = [...CONTINUOUS_METRICS, ...RATE_METRICS];
 const NORMAL_PRIOR_STRENGTH = 5;
 const BETA_PRIOR_STRENGTH = 10;
 
-function parseCsvLine(line) {
-  const cells = [];
-  let cell = '', quoted = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const character = line[i];
-    if (character === '"' && quoted && line[i + 1] === '"') { cell += '"'; i += 1; }
-    else if (character === '"') quoted = !quoted;
-    else if (character === ',' && !quoted) { cells.push(cell); cell = ''; }
-    else cell += character;
-  }
-  cells.push(cell);
-  return cells;
-}
-
-function parseCsv(text) {
-  const [headerLine, ...lines] = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter(Boolean);
-  if (!headerLine) return [];
-  const headers = parseCsvLine(headerLine);
-  return lines.map(line => Object.fromEntries(headers.map((header, i) => [header, parseCsvLine(line)[i] ?? ''])));
-}
-
-function normalizeName(value) {
-  return String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
-}
+const parseCsv = (text) => parseCsvRows(text);
+const normalizeName = normalizeEntityName;
 
 function createSeries() { return { values: [] }; }
 function add(series, value) { if (typeof value === 'number' && Number.isFinite(value)) series.values.push(value); }
@@ -76,7 +57,7 @@ function normalPosterior(summary, baselineSummary) {
   if (!n || baselineMean === null) return null;
   const strength = NORMAL_PRIOR_STRENGTH;
   const rawMean = summary.meanValue;
-  const posteriorMean = (n * rawMean + strength * baselineMean) / (n + strength);
+  const posteriorMean = shrinkMean(rawMean, n, baselineMean, strength);
   const standardError = Math.sqrt(variance / (n + strength));
   return {
     n,
@@ -99,7 +80,7 @@ function betaPosterior(summary, baselineSummary) {
   const alpha = baselineMean * strength + summary.totalValue;
   const beta = (1 - baselineMean) * strength + n - summary.totalValue;
   const total = alpha + beta;
-  const posteriorMean = alpha / total;
+  const posteriorMean = empiricalBayesMean(summary.totalValue, n, baselineMean, strength);
   const standardError = Math.sqrt((alpha * beta) / (total * total * (total + 1)));
   return {
     n,
@@ -382,7 +363,13 @@ async function buildPlayerOutcomeProfiles() {
 
   await Promise.all([
     writeFile(join(outputRoot, 'champion_baselines.json'), `${JSON.stringify({ version: 1, grouping: 'champion and inferred role', baselines: championBaselines }, null, 2)}\n`),
-    writeFile(join(outputRoot, 'player_profiles.json'), `${JSON.stringify({ version: 1, scope: 'player results relative to leave-one-player-out champion-role baselines; observational, not causal', players }, null, 2)}\n`),
+    writeFile(join(outputRoot, 'player_profiles.json'), `${JSON.stringify({
+      version: 1,
+      scope: 'player results relative to leave-one-player-out champion-role baselines; observational, not causal',
+      roleBasis: 'retrospective inferred roles from completed-game roster order and match evidence; not pre-draft player-to-pick assignments',
+      coverageNotes: ['Metric sample counts are specific to each player/champion/role/metric group.', 'Roster-based role probabilities and item observations are proxies with incomplete archive coverage.', 'Team gold, objectives, Baron, and wins are team outcomes and are not causal player effects.'],
+      players,
+    }, null, 2)}\n`),
     writeFile(join(outputRoot, 'profile_validation.json'), `${JSON.stringify(validation, null, 2)}\n`),
   ]);
   return validation.playerProfile;

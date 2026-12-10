@@ -6,7 +6,7 @@ import { DuckDBInstance } from '@duckdb/node-api';
 import * as ort from 'onnxruntime-web';
 import { loadArchive } from './draftLabArchive.mjs';
 import { registerPipelineManifest } from './pipelineManifest.mjs';
-import { enumerateRoleAssignments, normalizeDraftRole } from '../src/core/draftCore.ts';
+import { empiricalBayesMean, enumerateRoleAssignments, normalizeDraftRole } from '../src/core/draftCore.ts';
 import {
   DRAFT_OUTCOME_BASELINE_FEATURE_COUNT,
   DRAFT_OUTCOME_FEATURES,
@@ -30,7 +30,7 @@ function recordFor(map, key) {
 
 function bayesEdge(record, priorWeight) {
   if (!record?.games) return 0;
-  return (record.wins + priorWeight * 0.5) / (record.games + priorWeight) - 0.5;
+  return empiricalBayesMean(record.wins, record.games, 0.5, priorWeight) - 0.5;
 }
 
 function stageFeatures(stage = '') {

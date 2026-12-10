@@ -30,6 +30,10 @@ const ICON_ALIASES: Record<string, string> = {
 
 let ddragonVersion = DEFAULT_DDRAGON_VERSION;
 
+export function getDataDragonVersion(): string {
+  return ddragonVersion;
+}
+
 // Cache for resolved champion image URLs to avoid repeated lookups
 const imageCache = new Map<string, string>();
 
@@ -57,6 +61,11 @@ function getIconUrl(imageName: string) {
 
 export function getChampionIconUrl(champion: Champion): string {
   return getChampionIconUrls(champion)[0] || '';
+}
+
+export function getChampionIconUrlForVersion(champion: Champion, version: string): string {
+  const imageName = getChampionImageKey(champion);
+  return version ? `https://ddragon.leagueoflegends.com/cdn/${version}/img/champion/${imageName}.png` : getChampionIconUrl(champion);
 }
 
 export function getChampionSplashUrl(champion: Champion): string {

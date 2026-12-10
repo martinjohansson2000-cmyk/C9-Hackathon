@@ -54,6 +54,7 @@ export interface GridSeries {
 export interface GridGame {
   seriesId: string;
   gameId: string;
+  riotMatchId?: string;
   gameNumber: number;
   map: string;
   patch: string;

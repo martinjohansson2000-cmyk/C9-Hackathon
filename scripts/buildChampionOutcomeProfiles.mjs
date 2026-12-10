@@ -3,6 +3,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { registerPipelineManifest } from './pipelineManifest.mjs';
 import { aggregateNumericRows } from './duckdbAnalytics.mjs';
+import { normalizeEntityName } from '../src/core/entityNormalization.ts';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const dataRoot = resolve(process.env.STL_DATA_DIR || join(projectRoot, 'src', 'stl-hackathon-2026-grid-starter-main', 'stl-hackathon-2026-grid-starter-main'));
@@ -25,9 +26,7 @@ registerPipelineManifest({
   ],
 });
 
-function normalizeName(value) {
-  return String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
-}
+const normalizeName = normalizeEntityName;
 
 function makeAccumulator() {
   return { games: new Set(), values: new Map() };
@@ -171,7 +170,21 @@ async function buildChampionOutcomeProfiles() {
       archiveCoveragePct: archive.gamesSeen ? Number((100 * counts.observed / archive.gamesSeen).toFixed(2)) : null,
     }])),
   };
-  await writeFile(join(outputRoot, 'champion_profiles.json'), `${JSON.stringify({ version: 1, scope: 'observational team and game outcomes conditional on champion appearance; not champion causal effects', profiles }, null, 2)}\n`);
+  await writeFile(join(outputRoot, 'champion_profiles.json'), `${JSON.stringify({
+    version: 1,
+    scope: 'observational team and game outcomes conditional on champion appearance; not champion causal effects',
+    coverage: {
+      archiveGames: archive.gamesSeen,
+      replayGamesWithAnyTargetSnapshot: archive.gamesWithSnapshots,
+      gamesWithFinalState: quality.gamesWithFinal,
+      gamesWithTenChampionAssignments: quality.gamesWithTenChampionAssignments,
+      unmappedChampionAssignments: quality.unmappedChampionAssignments,
+      replayClockAnomalyGames: archive.clockAnomalyGames,
+      inventoryCompleteness: 'partial',
+      omittedReplayObjectiveMetrics: ['Rift Herald', 'Void Grubs', 'Atakhan'],
+    },
+    profiles,
+  }, null, 2)}\n`);
   await writeFile(join(outputRoot, 'profile_validation.json'), `${JSON.stringify(validation, null, 2)}\n`);
   return validation;
 }

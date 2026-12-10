@@ -329,6 +329,15 @@ export function empiricalBayesMean(successes: number, trials: number, priorMean 
   return denominator === 0 ? priorMean : (successes + priorMean * priorWeight) / denominator;
 }
 
+export function shrinkMean(sampleMean: number, sampleCount: number, priorMean: number, priorWeight: number): number {
+  if (![sampleMean, sampleCount, priorMean, priorWeight].every(Number.isFinite)
+    || sampleCount < 0 || priorWeight < 0) {
+    throw new RangeError('Invalid mean-shrinkage inputs');
+  }
+  const denominator = sampleCount + priorWeight;
+  return denominator === 0 ? priorMean : (sampleMean * sampleCount + priorMean * priorWeight) / denominator;
+}
+
 export function rerankCandidateSet<T>(
   ranked: readonly T[],
   isIntentPreserving: (candidate: T) => boolean,

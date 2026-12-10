@@ -1,4 +1,5 @@
 import type { ImportedMatchData, MatchData } from '../types/MatchData';
+import { parseCsvLine } from '../core/csv.ts';
 
 async function validatedMatches(records: unknown[], source: string, importDate?: string): Promise<ImportedMatchData> {
   const { formatSchemaIssues, MatchDataSchema } = await import('../core/ingestionSchemas.ts');
@@ -19,25 +20,6 @@ async function validatedMatches(records: unknown[], source: string, importDate?:
     importDate: importDate || new Date().toISOString(),
     ...(quarantinedRecords.length ? { quarantinedRecords } : {}),
   };
-}
-
-function parseCsvLine(line: string): string[] {
-  const cells: string[] = [];
-  let cell = '';
-  let quoted = false;
-  for (let index = 0; index < line.length; index += 1) {
-    const character = line[index];
-    if (character === '"' && quoted && line[index + 1] === '"') {
-      cell += '"';
-      index += 1;
-    } else if (character === '"') quoted = !quoted;
-    else if (character === ',' && !quoted) {
-      cells.push(cell.trim());
-      cell = '';
-    } else cell += character;
-  }
-  cells.push(cell.trim());
-  return cells;
 }
 
 export class DataService {
@@ -75,11 +57,11 @@ export class DataService {
         throw new Error('CSV file is empty or contains only headers');
       }
 
-      const headers = parseCsvLine(lines[0]);
+      const headers = parseCsvLine(lines[0], { trimCells: true });
       const records: unknown[] = [];
 
       for (let i = 1; i < lines.length; i++) {
-        const values = parseCsvLine(lines[i]);
+        const values = parseCsvLine(lines[i], { trimCells: true });
 
         const row: Record<string, string> = {};
         headers.forEach((header, index) => {

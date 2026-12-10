@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { orderReplayEnvelopes, ReplayBuilder } from '../src/domain/replay/ReplayBuilder.ts';
+import { parseCsvRows } from '../src/core/csv.ts';
 import { registerPipelineManifest } from './pipelineManifest.mjs';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -31,26 +32,7 @@ registerPipelineManifest({
   ],
 });
 
-function parseCsvLine(line) {
-  const cells = [];
-  let cell = '', quoted = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const character = line[i];
-    if (character === '"' && quoted && line[i + 1] === '"') { cell += '"'; i += 1; }
-    else if (character === '"') quoted = !quoted;
-    else if (character === ',' && !quoted) { cells.push(cell); cell = ''; }
-    else cell += character;
-  }
-  cells.push(cell);
-  return cells;
-}
-
-function parseCsv(text) {
-  const [headerLine, ...lines] = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter(Boolean);
-  if (!headerLine) return [];
-  const headers = parseCsvLine(headerLine);
-  return lines.map(line => Object.fromEntries(headers.map((header, i) => [header, parseCsvLine(line)[i] ?? ''])));
-}
+const parseCsv = (text) => parseCsvRows(text);
 
 async function replaySeries(path, seriesId) {
   const source = createReadStream(path);
@@ -129,7 +111,25 @@ async function buildSnapshots() {
     gamesBySeries.set(game.series_id, group);
   }
   const seriesById = new Map(parseCsv(seriesText).map(series => [series.series_id, series]));
-  const manifest = { version: 1, source: 'GRID League of Legends event feeds', targetMinutes: SNAPSHOT_MINUTES, gamesSeen: games.length, gamesWithSnapshots: 0, invalidatedSeries: 0, clockAnomalyUpdates: 0, clockAnomalyGames: 0, missingFeeds: 0, failedSeries: [], snapshots: [] };
+  const manifest = {
+    version: 1,
+    source: 'GRID League of Legends event feeds',
+    targetMinutes: SNAPSHOT_MINUTES,
+    coverageNotes: {
+      sampleTiming: 'Milestone snapshots use the latest observed state at or before each target; sourceOccurredAt and stateAgeSeconds retain observation timing.',
+      inventory: 'Inventory observations are partial; absence of an item is not evidence that the player did not own it.',
+      clock: 'Replay clock anomalies are tracked and may invalidate a series or exclude a final snapshot.',
+      objectives: 'Replay objective counters include dragons, elder dragons, and Baron. Rift Herald, Void Grubs, and Atakhan are not included in these snapshot objective metrics.',
+    },
+    gamesSeen: games.length,
+    gamesWithSnapshots: 0,
+    invalidatedSeries: 0,
+    clockAnomalyUpdates: 0,
+    clockAnomalyGames: 0,
+    missingFeeds: 0,
+    failedSeries: [],
+    snapshots: [],
+  };
   const outputFiles = [];
 
   for (const [seriesId, seriesGames] of gamesBySeries) {

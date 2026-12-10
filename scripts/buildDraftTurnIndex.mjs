@@ -6,7 +6,9 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { validateDraftActionSequence } from '../src/core/draftCore.ts';
+import { parseCsvRows } from '../src/core/csv.ts';
 import { DraftTurnActionSchema, PatchVersionSchema } from '../src/core/ingestionSchemas.ts';
+import { DRAFT_TURN_INDEX_VERSION } from '../src/services/DraftTurnHistory.ts';
 import { registerPipelineManifest } from './pipelineManifest.mjs';
 import { aggregateNumericRows } from './duckdbAnalytics.mjs';
 
@@ -19,44 +21,14 @@ const AGE_HALF_LIFE_DAYS = 45;
 const UNKNOWN_DATE_WEIGHT = 0.25;
 const DAY_MS = 86_400_000;
 
-export function draftTurnIndexManifestOutputs(cacheOnly = false) {
+export function draftTurnIndexManifestOutputs(cacheOnly = false, skipPickCache = false) {
   return [
     ...(!cacheOnly ? [{ name: 'Public draft-turn index', path: outputPath }] : []),
-    { name: 'Draft-turn pick aggregates', path: pickMetricParquetPath },
+    ...(!skipPickCache ? [{ name: 'Draft-turn pick aggregates', path: pickMetricParquetPath }] : []),
   ];
 }
 
-function parseCsvLine(line) {
-  const cells = [];
-  let cell = '';
-  let quoted = false;
-  for (let index = 0; index < line.length; index += 1) {
-    const character = line[index];
-    if (character === '"' && quoted && line[index + 1] === '"') {
-      cell += '"';
-      index += 1;
-    } else if (character === '"') {
-      quoted = !quoted;
-    } else if (character === ',' && !quoted) {
-      cells.push(cell.trim());
-      cell = '';
-    } else {
-      cell += character;
-    }
-  }
-  cells.push(cell.trim());
-  return cells;
-}
-
-function parseCsv(text) {
-  const [headerLine, ...lines] = text.split(/\r?\n/).filter(Boolean);
-  if (!headerLine) return [];
-  const headers = parseCsvLine(headerLine);
-  return lines.map((line) => {
-    const values = parseCsvLine(line);
-    return Object.fromEntries(headers.map((header, index) => [header, values[index] || '']));
-  });
-}
+const parseCsv = (text) => parseCsvRows(text, { stripBom: false, trimCells: true });
 
 function sideForTeam(game, teamId) {
   if (teamId === game.team1Id) return game.team1Side;
@@ -135,6 +107,25 @@ function toDraftActions(gameState, championIds) {
     teamId: String(action.drafter?.id || ''),
     championId: championIds.get(action.draftable?.id),
   })).sort((left, right) => left.sequenceNumber - right.sequenceNumber);
+}
+
+export function toDraftScoutingGame(game, actions) {
+  let pickSlot = 0;
+  return {
+    seriesId: String(game.seriesId || game.series_id || ''),
+    gameId: String(game.gameId || game.game_id || ''),
+    gameNumber: Number(game.gameNumber || game.game_number),
+    ...(game.patch ? { patch: String(game.patch) } : {}),
+    ...(game.startedAt || game.started_at ? { startedAt: String(game.startedAt || game.started_at) } : {}),
+    actions: actions.map((action) => ({
+      sequenceNumber: Number(action.sequenceNumber),
+      teamId: String(action.teamId),
+      side: sideForTeam(game, action.teamId),
+      type: action.type,
+      championId: Number(action.championId),
+      ...(action.type === 'pick' ? { pickSlot: ++pickSlot } : {}),
+    })),
+  };
 }
 
 function getGameWeight(game, patchesByRecency, generatedAt) {
@@ -242,7 +233,7 @@ function addPickTurns(turns, game, actions, patchesByRecency, generatedAt, pickM
   });
 }
 
-export async function buildDraftTurnIndex({ cacheOnly = false } = {}) {
+export async function buildDraftTurnIndex({ cacheOnly = false, skipPickCache = false } = {}) {
   const [gamesText, seriesText, championText] = await Promise.all([
     readFile(join(dataRoot, 'meta', 'games.csv'), 'utf8'),
     readFile(join(dataRoot, 'lol', 'series.csv'), 'utf8'),
@@ -282,6 +273,7 @@ export async function buildDraftTurnIndex({ cacheOnly = false } = {}) {
     .map(([patch]) => patch);
   const turns = {};
   const macroGames = {};
+  const scoutingGames = [];
   const pickMetricRows = [];
   const generatedAt = new Date();
   const audit = {
@@ -348,11 +340,12 @@ export async function buildDraftTurnIndex({ cacheOnly = false } = {}) {
         continue;
       }
       addPickTurns(turns, game, actions, patchesByRecency, generatedAt, pickMetricRows);
+      scoutingGames.push(toDraftScoutingGame(game, actions));
       audit.indexedGames += 1;
     }
   }
 
-  if (pickMetricRows.length) {
+  if (!skipPickCache && pickMetricRows.length) {
     const pickAggregates = await aggregateNumericRows(
       pickMetricRows,
       ['teamId', 'side', 'gameNumber', 'turnIndex', 'championId'],
@@ -380,7 +373,7 @@ export async function buildDraftTurnIndex({ cacheOnly = false } = {}) {
   }
 
   const index = {
-    version: 3,
+    version: DRAFT_TURN_INDEX_VERSION,
     generatedAt: generatedAt.toISOString(),
     latestPatch: patchesByRecency[0],
     completedGames: audit.completedGames,
@@ -388,6 +381,7 @@ export async function buildDraftTurnIndex({ cacheOnly = false } = {}) {
     patchesByRecency,
     turns,
     objectiveGames: Object.values(macroGames),
+    scoutingGames,
   };
   const serializedIndex = JSON.stringify(index);
   if (!cacheOnly) {
@@ -398,7 +392,10 @@ export async function buildDraftTurnIndex({ cacheOnly = false } = {}) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { values } = parseArgs({ options: { 'cache-only': { type: 'boolean', default: false } } });
+  const { values } = parseArgs({ options: {
+    'cache-only': { type: 'boolean', default: false },
+    'skip-pick-cache': { type: 'boolean', default: false },
+  } });
   registerPipelineManifest({
     pipeline: 'draft-turn-index',
     inputs: [
@@ -407,11 +404,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       { name: 'GRID series metadata', path: join(dataRoot, 'lol', 'series.csv') },
       { name: 'Champion catalog', path: join(projectRoot, 'public', 'data', 'champions.json') },
     ],
-    outputs: draftTurnIndexManifestOutputs(values['cache-only']),
+    outputs: draftTurnIndexManifestOutputs(values['cache-only'], values['skip-pick-cache']),
     sources: [resolve(projectRoot, 'src', 'core', 'draftCore.ts')],
   });
-  const result = await buildDraftTurnIndex({ cacheOnly: values['cache-only'] });
+  const result = await buildDraftTurnIndex({ cacheOnly: values['cache-only'], skipPickCache: values['skip-pick-cache'] });
   console.log(result.outputPath ? `Draft turn index written to ${result.outputPath}` : 'Skipped public draft-turn index output (cache-only).');
+  if (values['skip-pick-cache']) console.log('Skipped private pick-metric Parquet cache to preserve the existing cache.');
   console.log(`Indexed ${result.audit.indexedGames}/${result.audit.completedGames} draft sequences and ${result.audit.macroGames} macro games with ${result.audit.objectiveEvents} objective observations from ${result.audit.seriesRead} series; ${result.audit.missingGameStates} lacked a final event state, ${result.audit.unmappedDrafts} had unmapped champions, ${result.audit.invalidDrafts} failed order checks, and ${result.audit.invalidPatchGames} were quarantined for invalid patch labels.`);
   console.log(`Order-check failures: ${JSON.stringify(result.audit.invalidDraftsByReason)}; examples: ${JSON.stringify(result.audit.examples)}; side-order example: ${JSON.stringify(result.audit.sideOrderExample)}.`);
   console.log(`Output size: ${(result.bytes / 1_048_576).toFixed(2)} MiB.`);

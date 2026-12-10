@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { draftTurnIndexManifestOutputs, getDraftValidationError, getObjectiveKind, toObjectiveObservation } from './buildDraftTurnIndex.mjs';
+import { draftTurnIndexManifestOutputs, getDraftValidationError, getObjectiveKind, toDraftScoutingGame, toObjectiveObservation } from './buildDraftTurnIndex.mjs';
 import { getDraftSequence } from '../src/core/draftCore.ts';
+import { DRAFT_TURN_INDEX_VERSION } from '../src/services/DraftTurnHistory.ts';
+
+test('draft turn index schema version is v4', () => {
+  assert.equal(DRAFT_TURN_INDEX_VERSION, 4);
+});
 
 test('validates turns from first-action selection priority independently of map side', () => {
   const game = {team1Id: 'blue-team', team1Side: 'blue', team2Id: 'red-team', team2Side: 'red'};
@@ -32,6 +37,30 @@ test('rejects repeated champion actions before indexing turn evidence', () => {
   actions[19].championId = actions[0].championId;
 
   assert.equal(getDraftValidationError(actions, game)?.reason, 'duplicateChampion');
+});
+
+test('scouting records preserve validated chronology, side attribution and global pick slots', () => {
+  const game = {
+    seriesId: 'series-1', gameId: 'game-1', gameNumber: 1, patch: '16.23',
+    startedAt: '2026-01-01T10:00:00Z',
+    team1Id: 'blue-team', team1Side: 'blue', team2Id: 'red-team', team2Side: 'red',
+  };
+  const actions = getDraftSequence('blue').map(({ side, type }, index) => ({
+    sequenceNumber: index + 1,
+    type,
+    teamId: side === 'blue' ? game.team1Id : game.team2Id,
+    championId: index + 1,
+  }));
+
+  assert.equal(getDraftValidationError(actions, game), undefined);
+  const record = toDraftScoutingGame(game, actions);
+  assert.equal(record.seriesId, 'series-1');
+  assert.equal(record.gameId, 'game-1');
+  assert.equal(record.actions.length, 20);
+  assert.deepEqual(record.actions.slice(6, 12).map(({ pickSlot }) => pickSlot), [1, 2, 3, 4, 5, 6]);
+  assert.equal(record.actions[19].pickSlot, 10);
+  assert.equal(record.actions[0].teamId, 'blue-team');
+  assert.equal(record.actions[1].side, 'red');
 });
 
 test('maps GRID objective kills to explicit macro categories', () => {
@@ -69,4 +98,13 @@ test('cache-only indexing omits the public export but retains the private Parque
   assert.equal(normal.length, 2);
   assert.equal(cacheOnly.length, 1);
   assert.match(cacheOnly[0].path, /\.draft-lab[\\/]analytics-cache[\\/]draft-turn-picks\.parquet$/);
+});
+
+test('public-index-only manifest mode does not declare the existing private cache as an output', () => {
+  const publicIndexOnly = draftTurnIndexManifestOutputs(false, true);
+  const noOutputs = draftTurnIndexManifestOutputs(true, true);
+
+  assert.equal(publicIndexOnly.length, 1);
+  assert.equal(publicIndexOnly[0].name, 'Public draft-turn index');
+  assert.equal(noOutputs.length, 0);
 });

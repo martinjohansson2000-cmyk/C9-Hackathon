@@ -3,9 +3,12 @@ import { motion, useReducedMotion } from 'motion/react';
 import type { Champion } from '../types/Champion.ts';
 import type { DraftState, SelectedPlayer, SeriesGameState, TeamSide } from '../types/Draft.ts';
 import type { DraftTurn } from '../services/FearlessDraftRules.ts';
+import type { DraftRoleState } from '../core/draftCore.ts';
 import { getChampionIconUrl, getChampionSplashUrl } from '../services/ChampionService.ts';
+import { getRoleSlotPresentation } from './draftFeedback.ts';
 import { TeamMark } from './TeamMark.tsx';
 import type { TeamIdentity } from './TeamMark.tsx';
+import { orderPlayersByDraftRole } from '../services/MatchDataPresentation.ts';
 
 interface DraftBoardProps {
   state: DraftState;
@@ -16,6 +19,7 @@ interface DraftBoardProps {
   game?: SeriesGameState;
   series?: SeriesGameState[] | null;
   playersBySide?: Partial<Record<TeamSide, SelectedPlayer[]>>;
+  roleStates: Record<TeamSide, DraftRoleState>;
   activeGameIndex?: number;
   onChooseGame?: (index: number) => void;
 }
@@ -46,6 +50,7 @@ function TeamPanel({
   currentAction,
   championById,
   players,
+  roleState,
 }: {
   side: TeamSide;
   team: TeamIdentity;
@@ -53,9 +58,11 @@ function TeamPanel({
   currentAction: DraftTurn | null;
   championById: Map<number, Champion>;
   players: SelectedPlayer[];
+  roleState: DraftRoleState;
 }) {
   const bans = state.bans[side];
   const picks = state.picks[side];
+  const orderedPlayers = orderPlayersByDraftRole(players);
   const isActive = currentAction?.side === side;
 
   return (
@@ -65,9 +72,9 @@ function TeamPanel({
         <div className="team-heading-copy">
           <strong>{team.name}</strong>
           <span>{side === 'blue' ? 'BLUE SIDE · FIRST PICK' : 'RED SIDE · COUNTERPICK'}</span>
-          {players.length > 0 && (
+          {orderedPlayers.length > 0 && (
             <span className="team-roster-tags" aria-label="GRID roster">
-              {players.map((player) => (
+              {orderedPlayers.map((player) => (
                 <span key={player.playerId} title={player.role ? `${player.name} · ${player.role}` : player.name}>
                   {player.name}{player.role && <small>{player.role}</small>}
                 </span>
@@ -78,8 +85,31 @@ function TeamPanel({
         <span className="team-region mono">{team.region}</span>
       </header>
 
+      <section className="team-role-map" aria-label={`${team.name} role assignment summary`}>
+        <div className="section-label"><span>ROLE SLOTS</span><span className="mono">{roleState.assignmentCount} SOLVER {roleState.assignmentCount === 1 ? 'ASSIGNMENT' : 'ASSIGNMENTS'}</span></div>
+        <div className="team-role-chips">
+          {['Top', 'Jungle', 'Mid', 'Bot', 'Support'].map((role) => {
+            const openShare = roleState.openProbabilities[role] ?? Number.NaN;
+            const presentation = getRoleSlotPresentation(role, openShare);
+            return (
+              <span
+                className={`team-role-chip role-${presentation.status}`}
+                key={role}
+                title={presentation.description}
+              >
+                <strong>{role}</strong><small>{presentation.label}</small>
+              </span>
+            );
+          })}
+        </div>
+        <details className="team-role-help">
+          <summary>HOW TO READ ROLE SHARES</summary>
+          <p>Settled means occupied in every equally weighted maximum-coverage solver assignment; Open means unfilled in every assignment; Flex shows the share of assignments where the role remains open. These are not calibrated lane probabilities, and live picks are not bound to player slots.</p>
+        </details>
+      </section>
+
       <div className="team-section team-ban-section">
-        <div className="section-label"><span>PHASE 1 + 2 BANS</span><span>{bans.length}/5</span></div>
+        <div className="section-label"><span>BAN PHASES</span><span className="mono">P1 {Math.min(bans.length, 3)}/3 · P2 {Math.max(0, bans.length - 3)}/2</span></div>
         <div className="slots-row ban-slots-row">
           {Array.from({ length: 5 }, (_, index) => {
             const champion = championById.get(bans[index]);
@@ -168,6 +198,7 @@ export function DraftBoard({
   currentAction,
   championById,
   teams,
+  roleStates,
   game,
   series,
   playersBySide,
@@ -196,7 +227,7 @@ export function DraftBoard({
       {series && onChooseGame && <SeriesTabs games={series} activeIndex={activeGameIndex} totalTurns={order.length} onChoose={onChooseGame} />}
 
       <main className="board-container" aria-label="Draft board">
-        <TeamPanel side="blue" team={teams.blue} state={state} currentAction={currentAction} championById={championById} players={playersBySide?.blue || []} />
+        <TeamPanel side="blue" team={teams.blue} state={state} currentAction={currentAction} championById={championById} players={playersBySide?.blue || []} roleState={roleStates.blue} />
         <div className="center-column">
           <span className="center-vs mono">VS</span>
           <div className="turn-dots" aria-label={`Turn ${nextTurn} of ${order.length}`}>
@@ -214,7 +245,7 @@ export function DraftBoard({
           </div>
           <span className="first-pick-note mono">{state.firstSide.toUpperCase()} FIRST PICK</span>
         </div>
-        <TeamPanel side="red" team={teams.red} state={state} currentAction={currentAction} championById={championById} players={playersBySide?.red || []} />
+        <TeamPanel side="red" team={teams.red} state={state} currentAction={currentAction} championById={championById} players={playersBySide?.red || []} roleState={roleStates.red} />
       </main>
     </>
   );

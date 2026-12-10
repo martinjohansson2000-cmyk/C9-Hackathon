@@ -1,4 +1,27 @@
 import type { TeamSide } from '../types/Draft.ts';
+import { getDraftSequence } from '../core/draftCore.ts';
+import type { DraftMacroGame } from './DraftTacticalAnalysis.ts';
+
+export const LEGACY_DRAFT_TURN_INDEX_VERSION = 3 as const;
+export const DRAFT_TURN_INDEX_VERSION = 4 as const;
+
+export interface DraftScoutingAction {
+  sequenceNumber: number;
+  teamId: string;
+  side: TeamSide;
+  type: 'pick' | 'ban';
+  championId: number;
+  pickSlot?: number;
+}
+
+export interface DraftScoutingGame {
+  seriesId: string;
+  gameId: string;
+  gameNumber: number;
+  patch?: string;
+  startedAt?: string;
+  actions: DraftScoutingAction[];
+}
 
 export interface DraftPickTurnSummary {
   teamId: string;
@@ -17,13 +40,170 @@ export interface DraftPickTurnSummary {
 }
 
 export interface DraftTurnHistoryIndex {
-  version: 2;
+  version: typeof DRAFT_TURN_INDEX_VERSION | typeof LEGACY_DRAFT_TURN_INDEX_VERSION;
   generatedAt: string;
   latestPatch?: string;
-  completedGames?: number;
-  indexedGames?: number;
+  completedGames: number;
+  indexedGames: number;
   patchesByRecency: string[];
   turns: Record<string, DraftPickTurnSummary>;
+  objectiveGames: DraftMacroGame[];
+  scoutingGames?: DraftScoutingGame[];
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isNonNegativeNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function isCountRecord(value: unknown, integerOnly: boolean): value is Record<number, number> {
+  return isRecord(value) && Object.entries(value).every(([key, count]) => {
+    const championId = Number(key);
+    return Number.isSafeInteger(championId) && championId > 0
+      && isNonNegativeNumber(count)
+      && (!integerOnly || Number.isSafeInteger(count));
+  });
+}
+
+function isDraftPickTurnSummary(value: unknown): value is DraftPickTurnSummary {
+  if (!isRecord(value)) return false;
+  return typeof value.teamId === 'string'
+    && value.teamId.length > 0
+    && (value.side === 'blue' || value.side === 'red')
+    && typeof value.gameNumber === 'number'
+    && Number.isSafeInteger(value.gameNumber)
+    && value.gameNumber >= 1
+    && value.gameNumber <= 5
+    && typeof value.turnIndex === 'number'
+    && Number.isSafeInteger(value.turnIndex)
+    && value.turnIndex >= 0
+    && value.turnIndex < 20
+    && typeof value.opportunities === 'number'
+    && Number.isSafeInteger(value.opportunities)
+    && value.opportunities >= 0
+    && isNonNegativeNumber(value.weightedOpportunities)
+    && isCountRecord(value.blockedChampionCounts, true)
+    && isCountRecord(value.weightedBlockedChampionCounts, false)
+    && isCountRecord(value.pickedChampionCounts, true)
+    && isCountRecord(value.weightedPickedChampionCounts, false)
+    && isCountRecord(value.unknownAvailabilityPicks, true)
+    && isRecord(value.latestPickDates)
+    && Object.entries(value.latestPickDates).every(([key, date]) =>
+      Number.isSafeInteger(Number(key)) && Number(key) > 0
+        && typeof date === 'string' && Number.isFinite(Date.parse(date)))
+    && isRecord(value.patches)
+    && Object.entries(value.patches).every(([key, patches]) =>
+      Number.isSafeInteger(Number(key)) && Number(key) > 0
+        && Array.isArray(patches) && patches.every((patch) => typeof patch === 'string'));
+}
+
+function isDraftMacroGame(value: unknown): value is DraftMacroGame {
+  if (!isRecord(value)) return false;
+  const isSide = (side: unknown): side is TeamSide => side === 'blue' || side === 'red';
+  const validObjectives = Array.isArray(value.objectives) && value.objectives.every((objective) => {
+    if (!isRecord(objective)) return false;
+    return ['dragon', 'herald', 'void-grubs', 'baron', 'atakhan', 'tower'].includes(String(objective.kind))
+      && typeof objective.teamId === 'string'
+      && isNonNegativeNumber(objective.atSeconds)
+      && (objective.playerId === undefined || typeof objective.playerId === 'string');
+  });
+  const validChampionLists = value.teamChampionIds === undefined || (isRecord(value.teamChampionIds)
+    && Object.values(value.teamChampionIds).every((ids) => Array.isArray(ids)
+      && ids.every((id) => typeof id === 'number' && Number.isSafeInteger(id) && id > 0)));
+
+  return typeof value.gameId === 'string'
+    && value.gameId.length > 0
+    && typeof value.winnerTeamId === 'string'
+    && value.winnerTeamId.length > 0
+    && typeof value.team1Id === 'string'
+    && value.team1Id.length > 0
+    && isSide(value.team1Side)
+    && typeof value.team2Id === 'string'
+    && value.team2Id.length > 0
+    && isSide(value.team2Side)
+    && value.team1Side !== value.team2Side
+    && isNonNegativeNumber(value.weight)
+    && (value.seriesId === undefined || typeof value.seriesId === 'string')
+    && (value.gameNumber === undefined || (typeof value.gameNumber === 'number' && Number.isSafeInteger(value.gameNumber)))
+    && (value.startedAt === undefined || typeof value.startedAt === 'string')
+    && (value.patch === undefined || typeof value.patch === 'string')
+    && validObjectives
+    && validChampionLists;
+}
+
+function isDraftScoutingGame(value: unknown): value is DraftScoutingGame {
+  if (!isRecord(value) || !Array.isArray(value.actions)) return false;
+  if (typeof value.seriesId !== 'string' || value.seriesId.length === 0
+    || typeof value.gameId !== 'string' || value.gameId.length === 0
+    || typeof value.gameNumber !== 'number' || !Number.isSafeInteger(value.gameNumber)
+    || value.gameNumber < 1 || value.gameNumber > 5
+    || (value.patch !== undefined && typeof value.patch !== 'string')
+    || (value.startedAt !== undefined && (typeof value.startedAt !== 'string' || !Number.isFinite(Date.parse(value.startedAt))))
+    || value.actions.length !== 20) return false;
+
+  const teamBySide = new Map<TeamSide, string>();
+  const championIds = new Set<number>();
+  const firstPickSide = isRecord(value.actions[6]) ? value.actions[6].side : undefined;
+  if (firstPickSide !== 'blue' && firstPickSide !== 'red') return false;
+  const expectedSequence = getDraftSequence(firstPickSide);
+  let pickSlot = 0;
+  for (const [index, action] of value.actions.entries()) {
+    if (!isRecord(action)
+      || action.sequenceNumber !== index + 1
+      || typeof action.teamId !== 'string' || action.teamId.length === 0
+      || (action.side !== 'blue' && action.side !== 'red')
+      || (action.type !== 'pick' && action.type !== 'ban')
+      || action.type !== expectedSequence[index].type
+      || action.side !== expectedSequence[index].side
+      || typeof action.championId !== 'number' || !Number.isSafeInteger(action.championId) || action.championId <= 0
+      || championIds.has(action.championId)) return false;
+
+    const mappedTeam = teamBySide.get(action.side);
+    if (mappedTeam !== undefined && mappedTeam !== action.teamId) return false;
+    teamBySide.set(action.side, action.teamId);
+    championIds.add(action.championId);
+
+    if (action.type === 'pick') {
+      pickSlot += 1;
+      if (action.pickSlot !== pickSlot) return false;
+    } else if (action.pickSlot !== undefined) {
+      return false;
+    }
+  }
+  return pickSlot === 10 && teamBySide.size === 2 && new Set(teamBySide.values()).size === 2;
+}
+
+export function isDraftTurnHistoryIndex(value: unknown): value is DraftTurnHistoryIndex {
+  if (!isRecord(value)) return false;
+  const hasScoutingGames = Array.isArray(value.scoutingGames)
+    && value.scoutingGames.every(isDraftScoutingGame)
+    && new Set(value.scoutingGames.map((game) => (game as DraftScoutingGame).gameId)).size === value.scoutingGames.length;
+  const validScoutingVersion = value.version === DRAFT_TURN_INDEX_VERSION
+    ? hasScoutingGames
+    : value.version === LEGACY_DRAFT_TURN_INDEX_VERSION
+      && (value.scoutingGames === undefined || hasScoutingGames);
+
+  return validScoutingVersion
+    && typeof value.generatedAt === 'string'
+    && Number.isFinite(Date.parse(value.generatedAt))
+    && (value.latestPatch === undefined || typeof value.latestPatch === 'string')
+    && typeof value.completedGames === 'number'
+    && Number.isSafeInteger(value.completedGames)
+    && value.completedGames >= 0
+    && typeof value.indexedGames === 'number'
+    && Number.isSafeInteger(value.indexedGames)
+    && value.indexedGames >= 0
+    && value.indexedGames <= value.completedGames
+    && Array.isArray(value.patchesByRecency)
+    && value.patchesByRecency.every((patch) => typeof patch === 'string')
+    && isRecord(value.turns)
+    && Object.entries(value.turns).every(([key, summary]) => isDraftPickTurnSummary(summary)
+      && key === `${summary.teamId}:${summary.side}:${summary.gameNumber}:${summary.turnIndex}`)
+    && Array.isArray(value.objectiveGames)
+    && value.objectiveGames.every(isDraftMacroGame);
 }
 
 export interface DraftPickEvidence {

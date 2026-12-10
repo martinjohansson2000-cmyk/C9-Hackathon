@@ -5,6 +5,8 @@ import { getDraftApproachStyles } from '../src/services/DraftApproaches.ts';
 import { registerPipelineManifest } from './pipelineManifest.mjs';
 import { parseGridRosterRow } from '../src/core/ingestionSchemas.ts';
 import { aggregateNumericRows } from './duckdbAnalytics.mjs';
+import { parseCsvRows } from '../src/core/csv.ts';
+import { normalizeEntityName } from '../src/core/entityNormalization.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const lab = join(root, '.draft-lab');
@@ -18,26 +20,8 @@ const approaches = {
 };
 const seedCount = 8;
 
-function parseLine(line) {
-  const cells = [];
-  let cell = '', quoted = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const c = line[i];
-    if (c === '"' && quoted && line[i + 1] === '"') { cell += '"'; i += 1; }
-    else if (c === '"') quoted = !quoted;
-    else if (c === ',' && !quoted) { cells.push(cell); cell = ''; }
-    else cell += c;
-  }
-  cells.push(cell);
-  return cells;
-}
-function parseCsv(text) {
-  const [header, ...lines] = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter(Boolean);
-  if (!header) return [];
-  const keys = parseLine(header);
-  return lines.map(line => Object.fromEntries(keys.map((key, index) => [key, parseLine(line)[index] ?? ''])));
-}
-function norm(value) { return String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, ''); }
+const parseCsv = (text) => parseCsvRows(text);
+const norm = normalizeEntityName;
 function mean(values) { return values.length ? values.reduce((a, b) => a + b, 0) / values.length : null; }
 function variance(values) {
   if (values.length < 2) return 0;
@@ -353,7 +337,7 @@ const result = {
   roleResolution: 'Requires five unique inferred roles per team; role model probabilities are not calibrated ground truth.',
   invalidRosterRows,
   interactionInterpretation: 'Ally pairs are associated with descriptive outcome families; same-role matchups are directional observed outcomes. Both are observational, use inferred roles, are shrunk toward family win rate, and are not causal synergy or counter-strength.',
-  caveats: ['Both teams in a game contribute reciprocal outcome vectors, so observations are paired.', 'Game length and Baron conversion are final-game outcomes; early-ending games without a 20-minute state are excluded.', 'Champion and approach associations are observational and can reflect teammates, opponents, patch, side, and team strength.', 'An outcome cluster is a data-derived family, not a causal win condition.', 'Win-rate interactions omit team-games without a known winner rather than treating missing outcomes as losses.'],
+  caveats: ['Both teams in a game contribute reciprocal outcome vectors, so observations are paired.', 'Game length and Baron conversion are final-game outcomes; early-ending games without a 20-minute state are excluded.', 'Champion and approach associations are observational and can reflect teammates, opponents, patch, side, and team strength.', 'An outcome cluster is a data-derived family, not a causal win condition.', 'Win-rate interactions omit team-games without a known winner rather than treating missing outcomes as losses.', 'Role assignments are inferred from completed-game evidence, not pre-draft player-to-pick labels.', 'Replay inventory is partial and objective metrics omit Rift Herald, Void Grubs, and Atakhan.'],
   clusters: clusterRows,
   championAssociations,
   coachApproachAssociations: approachAssociations,

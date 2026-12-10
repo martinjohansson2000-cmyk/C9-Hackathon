@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createSelectedTeam, filterGridSeries, getGridGameSides, getMatchDataHubView, groupGridGamesBySeries } from './MatchDataPresentation.ts';
+import { createSelectedTeam, filterGridSeries, getGridGameSides, getMatchDataHubView, groupGridGamesBySeries, orderPlayersByDraftRole } from './MatchDataPresentation.ts';
 
 test('Match Data Hub waits for the GRID request before choosing an empty or populated view', () => {
   assert.equal(getMatchDataHubView(true, 0), 'loading');
@@ -67,6 +67,85 @@ test('selected team context maps GRID roster identities and roles to the recorde
   assert.equal(red.name, 'Team One');
   assert.equal(red.players.length, 5);
   assert.deepEqual(red.players[1], { playerId: 'red-player-1', name: 'Red Player 1', role: 'Jungle' });
+});
+
+test('team player ordering preserves unique players and resolves duplicate roles through valid flex roles', () => {
+  const players = [
+    { playerId: 'adc', name: 'ADC', role: 'Bot', roleCandidates: ['Bot'] },
+    { playerId: 'top', name: 'Top', role: 'Top' },
+    { playerId: 'duplicate-adc', name: 'Duplicate ADC', role: 'Bot', roleCandidates: ['Bot', 'Support'] },
+    { playerId: 'jungle', name: 'Jungle', role: 'Jungle' },
+    { playerId: 'mid', name: 'Mid', role: 'Mid' },
+    { playerId: 'mid', name: 'Duplicate player', role: 'Support' },
+  ];
+
+  const ordered = orderPlayersByDraftRole(players);
+  assert.deepEqual(ordered.map(({ playerId }) => playerId), [
+    'top', 'jungle', 'mid', 'adc', 'duplicate-adc',
+  ]);
+  assert.deepEqual(ordered.map(({ role }) => role), ['Top', 'Jungle', 'Mid', 'Bot', 'Support']);
+  assert.equal(new Set(ordered.map(({ role }) => role)).size, 5);
+});
+
+test('team player ordering keeps unassigned players after known roles without assigning a lane', () => {
+  const players = [
+    { playerId: 'unknown', role: 'Unassigned' },
+    { playerId: 'support', role: 'Support' },
+    { playerId: 'adc', role: 'ADC' },
+    { playerId: 'top', role: 'Top' },
+    { playerId: 'mid', role: 'Mid' },
+    { playerId: 'jungle', role: 'Jungle' },
+  ];
+
+  assert.deepEqual(orderPlayersByDraftRole(players).map(({ playerId }) => playerId), [
+    'top', 'jungle', 'mid', 'adc', 'support', 'unknown',
+  ]);
+  assert.equal(orderPlayersByDraftRole(players.slice(0, 3)).at(-1)?.role, 'Unassigned');
+});
+
+test('explicit roster roles take precedence over champion role metadata', () => {
+  const [player] = orderPlayersByDraftRole([{
+    playerId: 'player-1',
+    role: 'Bot',
+    roleCandidates: ['Top', 'Mid', 'Bot'],
+  }]);
+  assert.equal(player.role, 'Bot');
+  assert.equal(player.roleSource, 'recorded');
+});
+
+test('player identity and role assignment state are scoped to each team independently', () => {
+  const blue = orderPlayersByDraftRole([{ playerId: 'shared', name: 'Blue', role: 'Top' }]);
+  const red = orderPlayersByDraftRole([{ playerId: 'shared', name: 'Red', role: 'Support' }]);
+  assert.deepEqual([blue[0]?.name, blue[0]?.role], ['Blue', 'Top']);
+  assert.deepEqual([red[0]?.name, red[0]?.role], ['Red', 'Support']);
+});
+
+test('selected team roster refuses duplicate role collisions rather than presenting a false five-lane lineup', () => {
+  const lineup = {
+    blue: ['Top', 'Jungle', 'Mid', 'Bot', 'ADC'].map((role, index) => ({
+      championId: 99,
+      playerId: `blue-player-${index}`,
+      playerName: `Blue Player ${index}`,
+      role,
+    })),
+    red: [],
+  };
+  assert.deepEqual(createSelectedTeam(game(1), lineup, 'blue').players, []);
+});
+
+test('selected team role resolution uses champion metadata to assign a duplicate lane to its valid flex role', () => {
+  const lineup = {
+    blue: ['Top', 'Jungle', 'Mid', 'Bot', 'Bot'].map((role, index) => ({
+      championId: index + 1,
+      playerId: `blue-player-${index}`,
+      playerName: `Blue Player ${index}`,
+      role,
+    })),
+    red: [],
+  };
+  const metadataRoles = new Map([[1, ['Top']], [2, ['Jungle']], [3, ['Mid']], [4, ['Bot']], [5, ['Bot', 'Support']]]);
+  const team = createSelectedTeam(game(1), lineup, 'blue', undefined, metadataRoles);
+  assert.deepEqual(team.players.map(({ role }) => role), ['Top', 'Jungle', 'Mid', 'Bot', 'Support']);
 });
 
 test('GRID game navigation is ordered by game number and scoped to the selected series', () => {

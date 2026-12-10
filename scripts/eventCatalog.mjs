@@ -6,32 +6,15 @@ import { createInterface } from 'node:readline';
 import { createZstdDecompress } from 'node:zlib';
 import { parseArgs } from 'node:util';
 import { registerPipelineManifest } from './pipelineManifest.mjs';
+import { parseCsvRows } from '../src/core/csv.ts';
 
 const root = resolve(import.meta.dirname, '..');
 const starter = 'stl-hackathon-2026-grid-starter-main';
 const iso = value => Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
 
-function parseCsvRow(line) {
-  const cells = [];
-  let cell = '', quoted = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const character = line[i];
-    if (character === '"') {
-      if (quoted && line[i + 1] === '"') { cell += '"'; i += 1; }
-      else quoted = !quoted;
-    } else if (character === ',' && !quoted) {
-      cells.push(cell); cell = '';
-    } else cell += character;
-  }
-  cells.push(cell);
-  return cells;
-}
-
 async function readSeriesRows(dataRoot) {
   const content = await readFile(join(dataRoot, 'lol', 'series.csv'), 'utf8');
-  const [headerLine, ...lines] = content.replace(/^\uFEFF/, '').trim().split(/\r?\n/);
-  const headers = parseCsvRow(headerLine);
-  return lines.filter(Boolean).map(line => Object.fromEntries(headers.map((key, index) => [key, parseCsvRow(line)[index] || ''])));
+  return parseCsvRows(content.trim());
 }
 
 function collectFieldPaths(value, prefix, fields) {
