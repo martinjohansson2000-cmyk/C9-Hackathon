@@ -17,3 +17,6 @@ yarn-error.log*
 /src/stl-hackathon-2026-grid-starter-main.zip
 /public/grid-data/
 /.draft-lab/
+# Production build output and local IDE-agent state.
+dist/
+/.junie/

@@ -1,5 +1,7 @@
 import type { TeamSide } from '../types/Draft.ts';
 import type { DraftScoutingGame, DraftTurnHistoryIndex } from '../services/DraftTurnHistory.ts';
+import { formatPatchLabel } from './patchMeta.ts';
+import { DRAFT_ROLES, normalizeDraftRole } from './draftCore.ts';
 
 export type ScoutingSideFilter = 'all' | TeamSide;
 export type ScoutingWindow = 'latest-patch' | 'recent-10' | 'all-patches';
@@ -160,7 +162,7 @@ function selectScoutingWindow(
   }
   const patch = latestTeamPatch(index, games);
   return patch
-    ? { games: games.filter((game) => game.patch === patch), label: `Patch ${patch}` }
+    ? { games: games.filter((game) => game.patch === patch), label: `Patch ${formatPatchLabel(patch)}` }
     : { games: [], label: 'Latest patch unavailable' };
 }
 
@@ -290,8 +292,8 @@ function getTrendComparison(
     if (patchBefore.length >= minSample && patchAfter.length >= minSample) {
       beforeGames = patchBefore;
       afterGames = patchAfter;
-      beforeLabel = priorPatch || 'PRIOR PATCH';
-      afterLabel = latestPatch || 'LATEST PATCH';
+      beforeLabel = priorPatch ? formatPatchLabel(priorPatch) : 'PRIOR PATCH';
+      afterLabel = latestPatch ? formatPatchLabel(latestPatch) : 'LATEST PATCH';
     } else {
       const datedGames = games.filter((game) => Number.isFinite(Date.parse(game.startedAt || ''))).sort(compareGameDate);
       const midpoint = Math.floor(datedGames.length / 2);
@@ -390,7 +392,10 @@ export function buildTeamScoutingBrief(
     indexedTeamDrafts: indexedGames.length,
     supportLevel: supportLevel(games.length),
     minSample,
-    topPicks: rankRates(games, teamId, side, 'pick', maxEntries),
+    // Full distinct-champion pick list: role filtering/ordering happens at
+    // display time, so capping here would drop entire lanes (e.g. a jungler
+    // outside the top 6 by count) before the role filter ever sees them.
+    topPicks: rankRates(games, teamId, side, 'pick', Number.POSITIVE_INFINITY),
     topBans: rankRates(games, teamId, side, 'ban', maxEntries),
     trends: getTrendComparison(index, indexedGames, teamId, side, window, recentDraftCount, minSample),
     priorityPicks: sortedTiming.slice(0, 5),
@@ -398,4 +403,90 @@ export function buildTeamScoutingBrief(
     commonDuos: pairMetrics(games, teamId, side, false, maxEntries),
     backToBackPicks: pairMetrics(games, teamId, side, true, maxEntries),
   };
+}
+
+const ROLE_ORDER_INDEX = new Map<string, number>(DRAFT_ROLES.map((role, index) => [role, index]));
+
+/**
+ * Resolves the single lane a pick is displayed under: the role the team has
+ * actually played the champion in most (observed role games), falling back
+ * to the champion's first canonical role from static metadata.
+ */
+export function resolveScoutingPickRole(
+  championRoles: readonly string[] | undefined,
+  observedRoleGames: Readonly<Record<string, number>> | undefined,
+): string | null {
+  const observed = Object.entries(observedRoleGames ?? {})
+    .flatMap(([role, games]) => {
+      const normalized = normalizeDraftRole(role);
+      return normalized && games > 0 ? [{ role: normalized, games }] : [];
+    })
+    .sort((left, right) => right.games - left.games
+      || (ROLE_ORDER_INDEX.get(left.role) ?? 99) - (ROLE_ORDER_INDEX.get(right.role) ?? 99));
+  if (observed[0]) return observed[0].role;
+  const metadataRoles = (championRoles ?? [])
+    .flatMap((role) => {
+      const normalized = normalizeDraftRole(role);
+      return normalized ? [normalized] : [];
+    })
+    .sort((left, right) => (ROLE_ORDER_INDEX.get(left) ?? 99) - (ROLE_ORDER_INDEX.get(right) ?? 99));
+  return metadataRoles[0] ?? null;
+}
+
+/**
+ * Keeps only picks whose champion resolves in the catalog, dropping later
+ * duplicates that resolve to the same champion name. Ranked displays built
+ * from the result therefore never skip numbers or repeat a champion.
+ */
+export function catalogueScoutingPicks<T extends ScoutingChampionRate>(
+  picks: readonly T[],
+  championNameById: ReadonlyMap<number, string>,
+): T[] {
+  const seenNames = new Set<string>();
+  return picks.filter((pick) => {
+    const name = championNameById.get(pick.championId);
+    if (!name || seenNames.has(name)) return false;
+    seenNames.add(name);
+    return true;
+  });
+}
+
+export interface RoleSortedScoutingPick<T extends ScoutingChampionRate> {
+  pick: T;
+  resolvedRole: string | null;
+}
+
+/**
+ * Orders TOP PICKS canonically (`TOP -> JUNGLE -> MID -> ADC/BOT -> SUPPORT`,
+ * ties by count) and optionally filters to a single role. Filtering is
+ * strict: only picks whose resolved lane equals the filter survive, so a
+ * flex/secondary metadata role never leaks a pick into the wrong lane view,
+ * and display ranks stay contiguous. Input arrays are never mutated.
+ */
+export function selectScoutingPicksByRole<T extends ScoutingChampionRate>(
+  picks: readonly T[],
+  options: {
+    filter?: string | null;
+    championRolesById: ReadonlyMap<number, readonly string[]>;
+    observedRoleGamesByChampion?: Readonly<Record<number, Readonly<Record<string, number>>>>;
+  },
+): Array<RoleSortedScoutingPick<T>> {
+  const { filter, championRolesById, observedRoleGamesByChampion } = options;
+  const normalizedFilter = filter && filter !== 'All Roles' ? normalizeDraftRole(filter) : null;
+  return picks
+    .map((pick) => {
+      const championRoles = championRolesById.get(pick.championId);
+      const observed = observedRoleGamesByChampion?.[pick.championId];
+      return {
+        pick,
+        resolvedRole: resolveScoutingPickRole(championRoles, observed),
+      };
+    })
+    .filter((entry) => !normalizedFilter || entry.resolvedRole === normalizedFilter)
+    .sort((left, right) => {
+      const leftRank = left.resolvedRole ? ROLE_ORDER_INDEX.get(left.resolvedRole) ?? 99 : 99;
+      const rightRank = right.resolvedRole ? ROLE_ORDER_INDEX.get(right.resolvedRole) ?? 99 : 99;
+      return leftRank - rightRank || right.pick.count - left.pick.count || left.pick.championId - right.pick.championId;
+    })
+    .map(({ pick, resolvedRole }) => ({ pick, resolvedRole }));
 }

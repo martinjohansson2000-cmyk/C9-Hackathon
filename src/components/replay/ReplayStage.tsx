@@ -7,11 +7,12 @@ import type { GridDraftLineup, GridGame } from '../../types/MatchData.ts';
 import type { ReplayBuilder, GameSnapshot, TeamSnapshot } from '../../domain/replay/ReplayBuilder.ts';
 import { getPlayerMapTrack } from '../../domain/replay/replayMap.ts';
 import type { GameReplayBundle, ReplayLogEvent } from '../../domain/replay/ReplayBundle.ts';
-import { categoryEvents, formatNetWorth, formatReplayClock, getAvailableMilestones, getObservedNetWorthPoints, getObservedPlayerNetWorthPoints, getReplayObservation, seekToReplayEvent } from '../../domain/replay/replayViewModel.ts';
+import { categoryEvents, formatNetWorth, formatReplayClock, getAvailableMilestones, getObservedNetWorthPoints, getReplayObservation, seekToReplayEvent } from '../../domain/replay/replayViewModel.ts';
 import { getSummonerSpellIconUrl, resolveReplayChampion } from '../../domain/replay/replayPresentation.ts';
 import { dataDragonVersionForPatch, getItemNumericId, loadItemIconCatalog, type ItemIconCatalog } from '../../domain/replay/itemIconCatalog.ts';
 import { layoutActiveInventory, type ItemSnapshot, type SummonerSpellSnapshot } from '../../domain/replay/InventoryTracker.ts';
-import { orderPlayersByDraftRole } from '../../services/MatchDataPresentation.ts';
+import { resolveExplicitPlayerRoles } from '../../services/MatchDataPresentation.ts';
+import { formatPatchLabel } from '../../core/patchMeta.ts';
 import { ReplayItemIcon } from './ReplayItemIcon.tsx';
 import { RiftReplayMap, type ReplayMapPlayer } from './RiftReplayMap.tsx';
 import './ReplayStage.css';
@@ -20,6 +21,7 @@ interface ReplayData {
   replay: ReplayBuilder;
   events: ReplayLogEvent[];
   source?: GameReplayBundle['source'];
+  sources?: GameReplayBundle['sources'];
   matchV5Timeline?: GameReplayBundle['matchV5Timeline'];
 }
 
@@ -42,6 +44,10 @@ interface DisplayPlayer {
   side: TeamSide;
   name?: string;
   role?: string | null;
+  roles?: string[];
+  roleSource?: 'explicit' | 'profile' | 'manual' | 'unassigned';
+  profileRoles?: string[];
+  manualRoles?: string[];
   roleCandidates?: string[];
   champion?: Champion;
   observed?: GameSnapshot['teams'][number]['players'][number];
@@ -55,12 +61,41 @@ function sideSnapshot(snapshot: GameSnapshot | null, side: TeamSide, team: Selec
     ?? snapshot?.teams.find((candidate) => candidate.teamId === team.teamId);
 }
 
+/**
+ * Drops non-starter entities from >5-player snapshots: champion-less extras
+ * when five championed players remain, or the inactive entities when
+ * explicit participationStatus cleanly leaves five actives without marking
+ * any championed player inactive (mirrors classifyLineupCompleteness).
+ * A championed player is never demoted by status alone.
+ */
+function filterExtraEntities<T>(
+  players: readonly T[],
+  isChampioned: (player: T) => boolean,
+  statusOf: (player: T) => string | undefined,
+): T[] {
+  if (players.length <= 5) return [...players];
+  const championed = players.filter(isChampioned);
+  if (championed.length === 5) return championed;
+  const known = (player: T) => statusOf(player) === 'active' || statusOf(player) === 'inactive';
+  if (players.every(known)) {
+    const actives = players.filter((player) => statusOf(player) === 'active');
+    const inactiveChampioned = championed.some((player) => statusOf(player) === 'inactive');
+    if (actives.length === 5 && !inactiveChampioned) return actives;
+  }
+  if (championed.length > 5) {
+    const actives = championed.filter((player) => statusOf(player) === 'active');
+    if (championed.every(known) && actives.length === 5) return actives;
+    return championed;
+  }
+  return [...players];
+}
+
 function displayPlayers(side: TeamSide, team: SelectedTeam, lineup: GridDraftLineup, snapshotTeam: TeamSnapshot | undefined, championById: Map<number, Champion>): DisplayPlayer[] {
   const observedPlayers = snapshotTeam?.players ?? [];
   const lineupByPlayerId = new Map(lineup[side].map((pick) => [pick.playerId, pick]));
   const observedByPlayerId = new Map(observedPlayers.map((player) => [player.playerId, player]));
   const playerIds = [...new Set([...lineupByPlayerId.keys(), ...observedByPlayerId.keys()])];
-  return orderPlayersByDraftRole(playerIds.map((playerId) => {
+  const resolvedPlayers = resolveExplicitPlayerRoles(playerIds.map((playerId) => {
     const pick = lineupByPlayerId.get(playerId);
     const observed = observedByPlayerId.get(playerId);
     const selectedPlayer = (team.players ?? []).find((player) => player.playerId === playerId);
@@ -73,11 +108,14 @@ function displayPlayers(side: TeamSide, team: SelectedTeam, lineup: GridDraftLin
       side,
       name: observed?.name || pick?.playerName || selectedPlayer?.name,
       role: observed?.role || pick?.role || selectedPlayer?.role || null,
-      roleCandidates: champion?.roles,
+      roles: observed?.roles,
+      profileRoles: pick?.profileRoles,
+      manualRoles: pick?.manualRoles,
       champion,
       observed,
     };
   }));
+  return filterExtraEntities(resolvedPlayers, (player) => Boolean(player.champion), (player) => player.observed?.participationStatus);
 }
 
 function teamEvents(macroGame: DraftMacroGame | undefined, replayEvents: ReplayLogEvent[]): ReplayLogEvent[] {
@@ -192,7 +230,7 @@ function PlayerCard({ player, side, selected, replayAvailable, itemCatalog, patc
           ? <img src={getChampionIconUrlForVersion(player.champion, iconVersion)} alt="" onError={(event) => handleChampionIconError(event, player.champion!)} />
           : <span aria-hidden="true">{(player.name || '?').slice(0, 1)}</span>}
       </span>
-      <span className="replay-player-identity"><strong>{player.name || 'Player not recorded'}</strong><small>{player.role || player.champion?.name || 'Roster assignment unavailable'}</small></span>
+      <span className="replay-player-identity"><strong>{player.name || 'Player not recorded'}</strong><small className={player.role ? undefined : 'is-role-unassigned'} data-role-source={player.roleSource ?? (player.role ? 'explicit' : 'unassigned')} title={player.roleSource === 'manual' ? 'Manual role override from curated roster file (not GRID API data)' : player.roleSource === 'profile' ? 'Verified player-profile role from GRID Central Data (not a per-game lane assignment)' : player.role ? 'Explicit role from GRID data' : 'Warning: no explicit role in GRID data (missing-explicit-role)'}>{player.role || '⚠ ROLE UNASSIGNED'}</small></span>
       <span className="replay-player-stats"><span><small>LVL</small>{observed?.level ?? '—'}</span><span><small>K/D/A</small>{kda}</span><span><small>NW</small>{formatNetWorth(observed?.netWorth)}</span><span><small>GOLD</small>{formatNetWorth(observed?.goldEarned)}</span><span><small>CS/JNG</small>{observed?.cs ?? '—'} / {observed?.jungleMinionsKilled ?? '—'}</span></span>
       <span className="replay-inventory-tag">{observed?.inventoryObserved ? 'PARTIAL INVENTORY' : replayAvailable ? 'INVENTORY NOT OBSERVED' : 'REPLAY SNAPSHOT UNAVAILABLE'}</span>
       <InventorySlots items={observed?.inventoryObserved ? observed.items : []} catalog={itemCatalog} observed={Boolean(observed?.inventoryObserved)} />
@@ -206,10 +244,8 @@ function PlayerCard({ player, side, selected, replayAvailable, itemCatalog, patc
   );
 }
 
-function NetWorthChart({ points, playerPoints, playerName, duration, playhead, teams }: {
+function GoldDifferenceChart({ points, duration, playhead, teams }: {
   points: ReturnType<typeof getObservedNetWorthPoints>;
-  playerPoints: ReturnType<typeof getObservedPlayerNetWorthPoints>;
-  playerName?: string;
   duration: number;
   playhead: number;
   teams: { blue: SelectedTeam; red: SelectedTeam };
@@ -217,63 +253,75 @@ function NetWorthChart({ points, playerPoints, playerName, duration, playhead, t
   const width = 720;
   const height = 220;
   const margin = { top: 16, right: 12, bottom: 28, left: 44 };
-  const values = [...points.flatMap((point) => [point.blueNetWorth, point.redNetWorth]).filter((value): value is number => value !== null), ...playerPoints.map(({ netWorth }) => netWorth)];
-  if (points.length === 0 || values.length === 0 || duration <= 0) {
-    return <p className="replay-empty-note">Not enough observed team net-worth points to draw a comparison.</p>;
+  const differences = points.map((point) => point.blueNetWorth !== null && point.redNetWorth !== null ? point.blueNetWorth - point.redNetWorth : null);
+  const observed = differences.filter((value): value is number => value !== null);
+  if (points.length === 0 || observed.length === 0 || duration <= 0) {
+    return <p className="replay-empty-note">Not enough observed gold-difference points to draw the economy chart.</p>;
   }
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const span = Math.max(1, max - min);
+  const symmetricMax = Math.max(1, ...observed.map((value) => Math.abs(value)));
   const plotWidth = width - margin.left - margin.right;
   const plotHeight = height - margin.top - margin.bottom;
   const x = (seconds: number) => margin.left + (seconds / duration) * plotWidth;
-  const y = (value: number) => margin.top + (1 - (value - min) / span) * plotHeight;
-  const path = (key: 'blueNetWorth' | 'redNetWorth') => {
-    let activeSegment = false;
-    return points.flatMap((point) => {
-      const value = point[key];
-      if (value === null) {
-        activeSegment = false;
-        return [];
-      }
-      const command = activeSegment ? 'L' : 'M';
-      activeSegment = true;
-      return [`${command}${x(point.seconds).toFixed(1)},${y(value).toFixed(1)}`];
-    }).join(' ');
-  };
-  const selectedPlayerPath = playerPoints.map((point, index) => `${index === 0 ? 'M' : 'L'}${x(point.seconds).toFixed(1)},${y(point.netWorth).toFixed(1)}`).join(' ');
+  const y = (value: number) => margin.top + (1 - (value + symmetricMax) / (2 * symmetricMax)) * plotHeight;
+  const formatSigned = (value: number) => value > 0 ? `+${formatNetWorth(value)}` : value < 0 ? `−${formatNetWorth(Math.abs(value))}` : '0';
+  let inSegment = false;
+  const path = points.flatMap((point, index) => {
+    const value = differences[index];
+    if (value === null) {
+      inSegment = false;
+      return [];
+    }
+    const command = inSegment ? 'L' : 'M';
+    inSegment = true;
+    return [`${command}${x(point.seconds).toFixed(1)},${y(value).toFixed(1)}`];
+  }).join(' ');
+  let playheadDifference: number | null = null;
+  for (let index = points.length - 1; index >= 0; index -= 1) {
+    if (points[index].seconds <= playhead && differences[index] !== null) {
+      playheadDifference = differences[index];
+      break;
+    }
+  }
   const markerX = x(Math.min(playhead, duration));
   return (
     <div className="replay-chart-wrap">
-      <svg className="replay-net-worth-svg" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`Observed team net worth through ${formatReplayClock(playhead)}. The connecting line does not imply interpolated observations.`}>
-        {[0, 0.5, 1].map((fraction) => <g key={fraction}><line className="replay-chart-grid" x1={margin.left} x2={width - margin.right} y1={margin.top + plotHeight * fraction} y2={margin.top + plotHeight * fraction} /><text className="replay-chart-axis" x={4} y={margin.top + plotHeight * fraction + 4}>{formatNetWorth(max - span * fraction)}</text></g>)}
-        <path className="replay-chart-line-blue" d={path('blueNetWorth')} />
-        <path className="replay-chart-line-red" d={path('redNetWorth')} />
-        {selectedPlayerPath && <path className="replay-chart-line-player" d={selectedPlayerPath} />}
-        {points.flatMap((point) => [
-          point.blueNetWorth !== null && <circle key={`blue:${point.seconds}`} className="replay-chart-point-blue" cx={x(point.seconds)} cy={y(point.blueNetWorth)} r="2.5"><title>{`${formatReplayClock(point.seconds)} · ${teams.blue.name} · ${formatNetWorth(point.blueNetWorth)}`}</title></circle>,
-          point.redNetWorth !== null && <circle key={`red:${point.seconds}`} className="replay-chart-point-red" cx={x(point.seconds)} cy={y(point.redNetWorth)} r="2.5"><title>{`${formatReplayClock(point.seconds)} · ${teams.red.name} · ${formatNetWorth(point.redNetWorth)}`}</title></circle>,
-        ])}
+      <svg className="replay-net-worth-svg" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`Observed gold difference, ${teams.blue.name} minus ${teams.red.name}, through ${formatReplayClock(playhead)}${playheadDifference !== null ? `. ${playheadDifference >= 0 ? teams.blue.name : teams.red.name} leads by ${formatNetWorth(Math.abs(playheadDifference))}` : ''}. Gaps are not interpolated.`}>
+        {[symmetricMax, 0, -symmetricMax].map((value) => <g key={value}><line className={value === 0 ? 'replay-chart-zero-line' : 'replay-chart-grid'} x1={margin.left} x2={width - margin.right} y1={y(value)} y2={y(value)} /><text className="replay-chart-axis" x={4} y={y(value) + 4}>{formatSigned(value)}</text></g>)}
+        {path && <path className="replay-chart-line-blue" d={path} />}
+        {points.flatMap((point, index) => {
+          const value = differences[index];
+          return value !== null
+            ? [<circle key={`diff:${point.seconds}`} className={value >= 0 ? 'replay-chart-point-blue' : 'replay-chart-point-red'} cx={x(point.seconds)} cy={y(value)} r="2.5"><title>{`${formatReplayClock(point.seconds)} · Gold diff ${formatSigned(value)} · ${value >= 0 ? teams.blue.name : teams.red.name} lead`}</title></circle>]
+            : [];
+        })}
         <line className="replay-chart-cursor" x1={markerX} x2={markerX} y1={margin.top} y2={height - margin.bottom} />
         {[0, 0.5, 1].map((fraction) => <text key={fraction} className="replay-chart-axis replay-chart-time" x={margin.left + plotWidth * fraction} y={height - 5} textAnchor="middle">{formatReplayClock(duration * fraction)}</text>)}
       </svg>
-      <div className="replay-chart-legend"><span className="blue-legend">{teams.blue.name}</span><span className="red-legend">{teams.red.name}</span>{playerName && selectedPlayerPath && <span className="player-legend">{playerName}</span>}<small>Lines connect observed samples only; no values are interpolated.</small></div>
+      <div className="replay-chart-legend"><span className="blue-legend">{teams.blue.name} ahead (+)</span><span className="red-legend">{teams.red.name} ahead (−)</span><small>Gold difference (Blue − Red) at observed samples only; gaps are not interpolated.</small></div>
     </div>
   );
 }
 
-function TeamEconomy({ team, side, snapshot, championById, selectedPlayerKey, onSelectPlayer }: {
+function TeamEconomy({ team, side, snapshot, championById, selectedPlayerKey, onSelectPlayer, profileRolesByPlayerId, manualRolesByPlayerId }: {
   team: SelectedTeam;
   side: TeamSide;
   snapshot: TeamSnapshot | undefined;
   championById: Map<number, Champion>;
   selectedPlayerKey: string | null;
   onSelectPlayer: (id: string) => void;
+  profileRolesByPlayerId?: Map<string, string[]>;
+  manualRolesByPlayerId?: Map<string, string[]>;
 }) {
-  const players = orderPlayersByDraftRole((snapshot?.players ?? []).map((player) => ({
+  const snapshotPlayers = resolveExplicitPlayerRoles((snapshot?.players ?? []).map((player) => ({
     ...player,
-    roleCandidates: resolveReplayChampion(player.championId, player.champion, [...championById.values()])?.roles ?? [],
+    profileRoles: profileRolesByPlayerId?.get(player.playerId),
+    manualRoles: manualRolesByPlayerId?.get(player.playerId),
   })));
+  const players = filterExtraEntities(
+    snapshotPlayers,
+    (player) => Boolean(resolveReplayChampion(player.championId, player.champion, [...championById.values()])),
+    (player) => player.participationStatus,
+  );
   const sum = players.reduce((total, player) => total + (player.netWorth ?? 0), 0);
   return (
     <section className={`replay-economy-side replay-economy-${side}`}>
@@ -284,7 +332,7 @@ function TeamEconomy({ team, side, snapshot, championById, selectedPlayerKey, on
           const share = sum > 0 && player.netWorth !== null ? Math.max(0, Math.min(100, player.netWorth / sum * 100)) : null;
           const playerKey = `${side}:${team.teamId}:${player.playerId}`;
           return <button type="button" key={playerKey} className={`replay-share-row${selectedPlayerKey === playerKey ? ' is-selected' : ''}`} onClick={() => onSelectPlayer(playerKey)}>
-            <span>{player.name || player.playerId}<small>{player.role || 'Role not recorded'}</small></span><span>{formatNetWorth(player.netWorth)}</span>
+            <span>{player.name || player.playerId}<small className={player.role ? undefined : 'is-role-unassigned'} data-role-source={player.roleSource ?? (player.role ? 'explicit' : 'unassigned')} title={player.roleSource === 'manual' ? 'Manual role override from curated roster file (not GRID API data)' : player.roleSource === 'profile' ? 'Verified player-profile role from GRID Central Data (not a per-game lane assignment)' : player.role ? 'Explicit role from GRID data' : 'Warning: no explicit role in GRID data (missing-explicit-role)'}>{player.role || '⚠ ROLE UNASSIGNED'}</small></span><span>{formatNetWorth(player.netWorth)}</span>
             <i aria-hidden="true"><b style={{ width: `${share ?? 0}%` }} /></i>
             <small>{share === null ? 'Share unavailable' : `${share.toFixed(0)}% of observed team net worth`}</small>
           </button>;
@@ -334,6 +382,16 @@ export function ReplayStage({ game, teams, lineup, championById, replayData, rep
   const snapshot = observation?.snapshot ?? null;
   const blueSnapshot = sideSnapshot(snapshot, 'blue', teams.blue);
   const redSnapshot = sideSnapshot(snapshot, 'red', teams.red);
+  const profileRolesByPlayerId = useMemo(() => new Map(
+    [...lineup.blue, ...lineup.red]
+      .filter((pick) => pick.profileRoles?.length)
+      .map((pick) => [pick.playerId, pick.profileRoles!] as const),
+  ), [lineup]);
+  const manualRolesByPlayerId = useMemo(() => new Map(
+    [...lineup.blue, ...lineup.red]
+      .filter((pick) => pick.manualRoles?.length)
+      .map((pick) => [pick.playerId, pick.manualRoles!] as const),
+  ), [lineup]);
   const bluePlayers = useMemo(() => displayPlayers('blue', teams.blue, lineup, blueSnapshot, championById), [blueSnapshot, championById, lineup, teams.blue]);
   const redPlayers = useMemo(() => displayPlayers('red', teams.red, lineup, redSnapshot, championById), [championById, lineup, redSnapshot, teams.red]);
   const allPlayers = [...bluePlayers, ...redPlayers];
@@ -348,9 +406,19 @@ export function ReplayStage({ game, teams, lineup, championById, replayData, rep
     .filter((event) => !selectedPlayer || eventMatchesPlayer(event, selectedPlayer, playerNames))
     .slice().reverse();
   const observedPoints = useMemo(() => replay ? getObservedNetWorthPoints(replay, game.gameId) : [], [game.gameId, replay]);
-  const selectedPlayerPoints = useMemo(() => replay && selectedPlayer
-    ? getObservedPlayerNetWorthPoints(replay, game.gameId, selectedPlayer.playerId, 180, selectedPlayer.teamId, selectedPlayer.side)
-    : [], [game.gameId, replay, selectedPlayer]);
+  const timelineEvents = useMemo(() => {
+    const matchV5Objectives = (matchV5Timeline?.eventPositions ?? []).flatMap((event, index): ReplayLogEvent[] => (
+      /dragon|drake|baron|herald|grub|tower|inhibitor/i.test(event.type)
+        ? [{ id: `matchv5-objective:${index}:${event.type}:${event.gameSeconds}`, gameSeconds: event.gameSeconds, type: event.type, category: 'objective' as const }]
+        : []
+    ));
+    const unique = new Map<string, ReplayLogEvent>();
+    for (const event of [...indexedAndReplayEvents, ...matchV5Objectives]) {
+      const key = `${event.gameSeconds}:${event.type}:${event.teamId ?? ''}`;
+      if (!unique.has(key)) unique.set(key, event);
+    }
+    return [...unique.values()].filter((event) => event.category === 'objective' || event.category === 'tower').sort((a, b) => a.gameSeconds - b.gameSeconds);
+  }, [indexedAndReplayEvents, matchV5Timeline]);
   const durationForChart = duration ?? Math.max(0, ...indexedAndReplayEvents.map((event) => event.gameSeconds));
   const milestones = duration === null ? [] : getAvailableMilestones(duration);
   const netWorthDifferential = blueSnapshot?.netWorth !== null && blueSnapshot?.netWorth !== undefined && redSnapshot?.netWorth !== null && redSnapshot?.netWorth !== undefined
@@ -388,11 +456,12 @@ export function ReplayStage({ game, teams, lineup, championById, replayData, rep
   return (
     <section className="match-replay" aria-label="Match replay and game visualizations">
       <header className="replay-heading">
-        <div><span className="eyebrow mono">MATCH REPLAY · GAME {game.gameNumber}</span><h2>{teams.blue.name} <i>vs.</i> {teams.red.name}</h2><p>{game.patch ? `PATCH ${game.patch}` : 'PATCH NOT RECORDED'} · OBSERVATIONAL TELEMETRY</p></div>
+        <div><span className="eyebrow mono">MATCH REPLAY · GAME {game.gameNumber}</span><h2>{teams.blue.name} <i>vs.</i> {teams.red.name}</h2><p>{game.patch ? `PATCH ${formatPatchLabel(game.patch)}` : 'PATCH NOT RECORDED'} · OBSERVATIONAL TELEMETRY</p></div>
         <span className={`replay-status${replay && replay.isSeriesValid() ? ' is-ready' : ''}`} role="status">{activeBundleStatus}</span>
       </header>
 
       {replayData?.source === 'grid-series-state' && <p className="replay-feed-note">GRID Series State provides one current/final snapshot, not a chronological event timeline. Earlier scrub positions are unobserved; no intermediate values are inferred.</p>}
+      {replayData?.sources?.includes('grid-file-download') && <p className="replay-feed-note">GRID File Download JSONL contributes only game-associated events with recorded in-game clocks; state deltas are not treated as replay snapshots.</p>}
       {replayError && <p className="replay-alert" role="alert">{replayError}</p>}
       {!replay && !replayLoading && <p className="replay-feed-note">{replayError ? 'Retry loading this game’s replay bundle.' : 'No replay bundle available for this game. GRID roster details remain available above. To build a local bundle, run'}{!replayError && <> <code>npm run data:replay-bundles -- --game-id {game.gameId}</code>. Bundles remain private by default; only export a permitted game explicitly.</>} <button type="button" onClick={onRetryReplay} aria-label={`Retry replay load for ${teams.blue.name} vs ${teams.red.name}, game ${game.gameNumber}`}>Retry replay load</button></p>}
       {replayLoading && <p className="replay-feed-note" role="status">Loading the selected game’s optional replay bundle…</p>}
@@ -452,7 +521,7 @@ export function ReplayStage({ game, teams, lineup, championById, replayData, rep
       </div>
 
       <div className="replay-lower-grid">
-        <section className="replay-panel replay-net-worth-panel"><header><div><span className="eyebrow mono">OBSERVED ECONOMY</span><h3>Team Net Worth</h3></div><span className="replay-panel-clock mono">{formatReplayClock(playhead)}</span></header><NetWorthChart points={observedPoints} playerPoints={selectedPlayerPoints} playerName={selectedPlayer?.name || selectedPlayer?.champion?.name} duration={durationForChart} playhead={playhead} teams={teams} /><div className="replay-networth-totals"><span>{teams.blue.name}<b>{formatNetWorth(blueSnapshot?.netWorth)}</b></span><span>{teams.red.name}<b>{formatNetWorth(redSnapshot?.netWorth)}</b></span></div></section>
+        <section className="replay-panel replay-net-worth-panel"><header><div><span className="eyebrow mono">OBSERVED ECONOMY</span><h3>Gold Difference</h3></div><span className="replay-panel-clock mono">{formatReplayClock(playhead)}</span></header><GoldDifferenceChart points={observedPoints} duration={durationForChart} playhead={playhead} teams={teams} /><div className="replay-networth-totals"><span>{teams.blue.name}<b>{formatNetWorth(blueSnapshot?.netWorth)}</b></span><span>{netWorthDifferential === null ? 'DIFF —' : `DIFF ${netWorthDifferential >= 0 ? '+' : '−'}${formatNetWorth(Math.abs(netWorthDifferential))}`}</span><span>{teams.red.name}<b>{formatNetWorth(redSnapshot?.netWorth)}</b></span></div></section>
         <section className="replay-panel replay-event-panel"><header><div><span className="eyebrow mono">TIMESTAMPED GRID / INDEXED EVENTS</span><h3>Event Log</h3></div><label className="visually-hidden" htmlFor={`replay-filter-${game.gameId}`}>Filter replay events</label><select id={`replay-filter-${game.gameId}`} value={eventFilter} onChange={(event) => setEventFilter(event.target.value as EventFilter)}><option value="all">All events</option><option value="kill">Kills</option><option value="objective">Objectives</option><option value="tower">Towers</option><option value="ability">Abilities</option><option value="level">Levels</option><option value="respawn">Respawns</option></select></header>
           <p className="replay-event-source-note">Objective/tower rows come from the validated turn index. Combat, ability, level, or respawn rows appear only when present in the selected replay bundle.</p>
           <div className="replay-event-list">{visibleEvents.length ? visibleEvents.map((event) => <button type="button" className={`replay-event-row${selectedPlayer && eventMatchesPlayer(event, selectedPlayer, playerNames) ? ' is-selected' : ''}`} key={event.id} onClick={() => jumpTo(seekToReplayEvent(event))} aria-label={`Seek to ${formatReplayClock(event.gameSeconds)}: ${eventText(event, playerNames, teams)}`}><time>{formatReplayClock(event.gameSeconds)}</time><span>{eventText(event, playerNames, teams)}</span><small>{event.category}</small></button>) : <p className="replay-empty-note">No recorded events match this time and filter.</p>}</div>
@@ -471,13 +540,13 @@ export function ReplayStage({ game, teams, lineup, championById, replayData, rep
           })}</div> : <p className="replay-empty-note">No match duration is available for checkpoint comparison.</p>}
         </section>
         <div className="replay-economy-grid">
-          <TeamEconomy team={teams.blue} side="blue" snapshot={blueSnapshot} championById={championById} selectedPlayerKey={selectedPlayerKey} onSelectPlayer={(key) => setSelectedPlayerKey((current) => current === key ? null : key)} />
-          <TeamEconomy team={teams.red} side="red" snapshot={redSnapshot} championById={championById} selectedPlayerKey={selectedPlayerKey} onSelectPlayer={(key) => setSelectedPlayerKey((current) => current === key ? null : key)} />
+          <TeamEconomy team={teams.blue} side="blue" snapshot={blueSnapshot} championById={championById} selectedPlayerKey={selectedPlayerKey} onSelectPlayer={(key) => setSelectedPlayerKey((current) => current === key ? null : key)} profileRolesByPlayerId={profileRolesByPlayerId} manualRolesByPlayerId={manualRolesByPlayerId} />
+          <TeamEconomy team={teams.red} side="red" snapshot={redSnapshot} championById={championById} selectedPlayerKey={selectedPlayerKey} onSelectPlayer={(key) => setSelectedPlayerKey((current) => current === key ? null : key)} profileRolesByPlayerId={profileRolesByPlayerId} manualRolesByPlayerId={manualRolesByPlayerId} />
         </div>
         <div className="replay-viz-grid">
           <section className="replay-panel replay-objective-panel"><header><div><span className="eyebrow mono">PACING</span><h3>Objective Timeline</h3></div></header>
-            {indexedAndReplayEvents.filter((event) => event.category === 'objective' || event.category === 'tower').length
-              ? <div className="replay-objective-track" style={{ '--objective-duration': `${Math.max(1, durationForChart)}s` } as CSSProperties}>{indexedAndReplayEvents.filter((event) => event.category === 'objective' || event.category === 'tower').map((event) => <button type="button" key={event.id} style={{ left: `${Math.min(100, event.gameSeconds / Math.max(1, durationForChart) * 100)}%` }} title={`${formatReplayClock(event.gameSeconds)} · ${event.type}`} onClick={() => jumpTo(event.gameSeconds)} aria-label={`Seek to ${formatReplayClock(event.gameSeconds)} ${event.type}`} />)}<span>00:00</span><span>{durationForChart ? formatReplayClock(durationForChart) : 'Duration unavailable'}</span></div>
+            {timelineEvents.length
+              ? <div className="replay-objective-track" style={{ '--objective-duration': `${Math.max(1, durationForChart)}s` } as CSSProperties}>{timelineEvents.map((event) => <button type="button" key={event.id} style={{ left: `${Math.min(100, event.gameSeconds / Math.max(1, durationForChart) * 100)}%` }} title={`${formatReplayClock(event.gameSeconds)} · ${event.type}`} onClick={() => jumpTo(event.gameSeconds)} aria-label={`Seek to ${formatReplayClock(event.gameSeconds)} ${event.type}`} />)}<span>00:00</span><span>{durationForChart ? formatReplayClock(durationForChart) : 'Duration unavailable'}</span></div>
               : <p className="replay-empty-note">No timestamped objective or tower events are indexed for this game.</p>}
             <p className="replay-footnote">Dragon, Baron, tower, and Herald events are shown only when explicitly indexed. Missing categories are unrecorded, not zero.</p>
           </section>

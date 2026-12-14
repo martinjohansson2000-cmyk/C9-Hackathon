@@ -91,14 +91,14 @@ export function formatBanEvidence(signals: string[]): { summary: string; boundar
   const labels = [...new Set(signals.map((signal) => BAN_SIGNAL_LABELS[signal] || 'another recorded signal'))];
   return {
     summary: labels.length
-      ? `I can see these recorded signals: ${labels.join(' · ')}.`
-      : 'I have no matched recorded ban signal for this target.',
-    boundary: 'I cannot observe a coach-stated motive or verify counter-removal intent from these records.',
+      ? `Recorded signals: ${labels.join(' · ')}.`
+      : 'No matched recorded ban signal for this target.',
+    boundary: 'Coach-stated motive and counter-removal intent cannot be observed or verified from these records.',
   };
 }
 
 export function getMatchHubDataBoundary(): string {
-  return 'I can inspect recorded GRID roster assignments here. This view has no chronological pick/ban log or replay event/inventory stream, so I cannot verify draft order or telemetry completeness.';
+  return 'Recorded GRID roster assignments are shown here. This view has no chronological pick/ban log or replay event/inventory stream, so draft order and telemetry completeness cannot be verified.';
 }
 
 export function scenarioSideLabel(actionSide: TeamSide, coachingSide: TeamSide): string {

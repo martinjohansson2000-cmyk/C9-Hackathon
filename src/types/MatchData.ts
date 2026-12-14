@@ -85,6 +85,10 @@ export interface GridDraftRosterPick {
   playerId: string;
   playerName: string;
   role: string;
+  /** Verified GRID Central Data profile roles (non-match provenance; never a per-game lane assignment by itself). */
+  profileRoles?: string[];
+  /** Curated manual role override (human-verified file; never presented as GRID API data). */
+  manualRoles?: string[];
 }
 
 export interface GridDraftLineup {

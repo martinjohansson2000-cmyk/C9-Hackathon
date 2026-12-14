@@ -89,18 +89,44 @@ weightedPicks / (weightedOpportunities + 2)
 
 The two-opportunity denominator shrinkage reduces a sparse turn observation. The explanatory text describes observed priority in comparable draft turns, not a verified action probability or win advantage.
 
-The index builder and `GridDataService` now share `DRAFT_TURN_INDEX_VERSION` and validate the generated version-3 shape, including its timestamps, game counts, turn map, patch order, and objective observations. A stale version-2 or incomplete index is rejected, so live turn-priority evidence is omitted rather than being treated as current data.
+The index builder and `GridDataService` share `DRAFT_TURN_INDEX_VERSION` 5. Version 5 writes chronological per-game actions with patch, time, and winner fields when available; the loader also accepts version 4 scouting logs and version 3 turn summaries. Missing patch or winner metadata remains absent rather than being inferred. Incomplete or malformed indexes fail closed, so missing turn-priority evidence is not treated as a zero preference.
 
-## 2. Before the draft: what “pre-game” means today
+## 2. Pre-draft: Opponent scouting
 
-Before a series starts, `App.tsx` does not call `planDraftScenarios`; its decision context is empty until there is an active series and the draft phase is `ban` or `pick`. The `PRE-GAME` tab is opponent scouting, not a hidden recommendation run:
+Before a series starts, `App.tsx` does not call `planDraftScenarios`; its decision context is empty until there is an active series and the draft phase is `ban` or `pick`. The first Coach tab is `Opponent` scouting, not a hidden recommendation run:
 
 1. `state.userSide` determines which selected team is the opponent.
 2. The selected opponent's GRID ID retrieves its `TeamDraftProfile` from `insights.teams`.
 3. The UI displays recorded team pick counts, side records and current roster rows where available.
 4. Missing GRID data produces an unavailable/empty state. It is not replaced with sample values.
 
-The tab does not calculate the opponent's next-pick probabilities, a patch-specific draft plan, a composition win probability, or coach-intent labels. The pre-draft panel's champion list is descriptive history only.
+The tab does not calculate the opponent's next-pick probabilities, a composition win probability, or coach-intent labels. Its eight-card champion/ban/trend/timing/duo dashboard is descriptive history; the separate `Draft Approach` tab turns supported subsets of those records into bounded action cards.
+
+### Draft Approach synthesis
+
+`buildDraftApproach()` in `src/core/draftApproach.ts` consumes the two selected teams' `TeamScoutingBrief` values, team/player profiles, observed team champion-role appearances, the patch-wide champion aggregate, explicit same-role matchup records, and objective-history rows. `CoachDrawer.tsx` supplies these from the already-loaded `GridDataService.getDraftInsights()` result; this does not add another fetch or load private `.draft-lab` artifacts or ONNX model data.
+
+The main view is an action brief: one opponent player-pool signal, up to three ban candidates, up to three priority-lock/flex candidates, and one win-condition summary. Each has a bounded set of proof metrics and a confidence tier derived from its relevant raw game/draft sample: `High` at 10+, `Medium` at 4–9, and `Low` below 4 or when the denominator is unavailable. The raw pick/ban and timing breakdown remains available in a collapsed `VIEW UNDERLYING MATCH STATS` section.
+
+- **Patch strength:** `buildPatchMetaByChampion()` combines picks, bans, outcomes, and pick slots from every indexed team in the newest patch. If that patch has fewer than 10 games, it appends the next patches in recency order until the sample threshold is met or the archive is exhausted. It reports the selected patch window and raw game denominator. Patch Power Pick means at least 45% presence and at least 52% win rate; Contested Staple means at least 45% presence with known win-rate data below that threshold; Meta Priority means at least 20% presence and at least 52% win rate; Pocket / Comfort Pick marks less than 20% global presence. High presence without complete results is labeled `WR unavailable`, not balanced. A win rate is omitted if a pick lacks a known game winner.
+- **Player threat:** ranked by observed player champion-pool counts (recent counts only when their per-player game denominator exists; otherwise recency-weighted evidence, then all-history). Completed-game win rates and recency-weighted team results are shown only when present, alongside raw game counts. The source does not contain player KDA, kill participation, or gold-share in every match, so those claims are not made. Role badges use roles recorded in played games, not champion catalog eligibility.
+- **Ban candidates:** comfort and patch-power calls remain separate. A `COUNTER_PROTECTION` call requires a repeated opponent comfort or patch-priority signal, a coached-team priority pick, at least four explicit same-role games for that champion pair, at least four same-role comparison games against other opponents, and either a 55% opponent win rate into the target or an 8-point drop in the target's win rate. Duplicate or missing lane records are excluded. When this evidence is absent, the recommendation is labeled `COMFORT_DENIAL` or `PATCH_POWER_DENIAL` and is not linked to a pick.
+- **Priority locks/flex:** selected from the coached team's patch-window pick pool and historical pick timing. The lock card combines that team's recency-weighted champion result with global patch strength when available. Flex badges require that team to have played the champion in more than one explicit role; catalog role tags alone do not create a flex claim. The early-slot average appears only when a pick-timing sample exists.
+- **Win condition:** `GridDataService` associates v5 turn-index objective records with completed-game winners and roster champions. `reviewDraftMacroPlan()` can surface a game-plan association only when the objective groups and draft-matched sample support it. Weighted rates are paired with raw game counts. With limited data, the card recommends keeping roles open through the final pick.
+
+The global game-recency weights remain `0.5 ^ (ageInDays / 45) * 0.55 ^ patchAge`; displayed `N` values are raw counts, not weighted pseudo-games. Replay bundle metadata now optionally carries patch, game result, normalized ordered draft actions, team/player metrics, and roles when the Series State or local game index supplies them. The GraphQL builder tries a draft-action selection first and falls back to its prior full/replay/core selections when fields are unavailable; older bundles remain valid. No external patch-meta baseline is currently loaded. If a team is unmapped, a turn index is absent, a player denominator is missing, or outcomes are sparse, the relevant card is omitted or shown with an unavailable/low-support state.
+
+### Active roster, transfers, and continuity weighting
+
+`buildRosterIntelligence()` in `src/services/rosterResolver.ts` uses completed `meta/rosters.csv` rows joined to `meta/games.csv`. For each GRID team it chooses the latest completed game with roster observations as the active five, prioritizes unique explicit lane labels, then resolves duplicate/missing role labels from that player's most recent recorded team-role history. If more than one maximum-scoring assignment remains, the role is left unassigned; it is not guessed. This is a post-game lineup proxy because the current files do not provide roster-announcement timestamps or an independent Central Data starting-five field.
+
+Player histories are keyed by persistent GRID `player.id`, so the active starter's recent, weighted, and raw champion pools can include earlier teams. The result splits recorded picks and game/series counts into current-team and prior-team samples; `Recent Acquisition` is reserved for starters with at most two completed series on the current team. Individual comfort-ban and key-threat candidates are drawn only from the latest active lineup, never from departed profile keys.
+
+Each team's historical games are also compared with its active five: `CURRENT_LINEUP` (5/5) has a continuity factor of `1.0`, `PARTIAL_LINEUP` (3–4/5) `0.6`, and `PRIOR_ROSTER` (0–2/5) `0.2`. Unknown/incomplete active rosters are not assigned a continuity factor. Existing raw side records stay unchanged; the additional roster-weighted side records multiply these factors by the existing game-recency weight. Objective-history comparisons use the same per-team factor, while preserving raw game denominators. These weights reduce the influence of old lineups; they do not establish that roster continuity caused an outcome.
+
+### Match Data Hub Review
+
+For a selected completed match, the Coach `Review` tab reuses the same `buildDraftApproach()` plan and compares its supported target bans and priority locks with `gameMetadata.draftActions` from that game's replay bundle. A missing sequence or partial sequence is reported as unavailable/incomplete rather than marking absent targets as misses. The key-threat panel joins only by the explicit GRID player ID and shows K/D/A, net worth, level, or CS when those fields exist in the final team snapshot. When a subsequent game has an indexed sequence in the same series, the tab shows its recorded opening actions as series evidence; it does not invent an adjustment or infer why the coaches made those choices. Older bundles without `gameMetadata` continue to load and show these missing-data states.
 
 ## 3. During the draft: state and context assembled by the app
 

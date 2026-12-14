@@ -3,9 +3,28 @@ import { countObjectives, type ObjectiveCounts } from './ObjectiveTracker.ts';
 import { readInventory, readSummonerSpells, type ItemSnapshot, type SummonerSpellSnapshot } from './InventoryTracker.ts';
 
 export interface ReplayEnvelope {
+  id?: string;
+  correlationId?: string;
   occurredAt?: string;
+  publishedAt?: string;
   sequenceNumber?: number;
-  events?: Array<{ type?: string; seriesState?: GridObject; sequenceNumber?: number }>;
+  sessionSequenceNumber?: number;
+  events?: Array<{
+    id?: string;
+    type?: string;
+    sequenceNumber?: number;
+    gameId?: string;
+    gameSeconds?: number;
+    action?: unknown;
+    actor?: GridObject;
+    target?: GridObject;
+    includesFullState?: boolean;
+    revertedEventId?: string;
+    state?: GridObject;
+    stateDelta?: GridObject;
+    seriesState?: GridObject;
+    seriesStateDelta?: GridObject;
+  }>;
 }
 
 export function orderReplayEnvelopes(envelopes: ReplayEnvelope[]): ReplayEnvelope[] {
@@ -35,6 +54,10 @@ export interface TeamSnapshot {
     playerId: string;
     name?: string;
     role?: string;
+    /** Raw GRID PlayerRole ids (`roles { id }`), when the source carries any. */
+    roles?: string[];
+    /** Explicit GRID participation enum; snapshots can mark a championed starter inactive, so this never overrides champion identity alone. */
+    participationStatus?: 'active' | 'inactive';
     championId?: string;
     champion?: string;
     position?: { x: number; y: number };
@@ -126,6 +149,20 @@ function playerCs(player: GridObject): { cs: number | null; minionsKilled: numbe
   };
 }
 
+function readPlayerRoleIds(player: GridObject): string[] | undefined {
+  if (!Array.isArray(player.roles)) return undefined;
+  const ids = (player.roles as unknown[]).flatMap((entry): string[] => {
+    if (typeof entry === 'string') return entry ? [entry] : [];
+    if (entry && typeof entry === 'object') {
+      const record = entry as GridObject;
+      const raw = record.id ?? record.name ?? record.type;
+      return typeof raw === 'string' && raw ? [raw] : [];
+    }
+    return [];
+  });
+  return ids.length > 0 ? ids : undefined;
+}
+
 function snapshotGame(game: GridObject, seriesTeams: GridObject[], seriesId: string | undefined, at: number, source: TimedState): GameSnapshot {
   const teams = (Array.isArray(game.teams) ? game.teams : []) as GridObject[];
   const structures = (Array.isArray(game.structures) ? game.structures : []) as GridObject[];
@@ -172,6 +209,8 @@ function snapshotGame(game: GridObject, seriesTeams: GridObject[], seriesId: str
         playerId: String(player.id),
         ...(typeof player.name === 'string' ? { name: player.name } : {}),
         ...(typeof player.role === 'string' ? { role: player.role } : {}),
+        ...(() => { const roles = readPlayerRoleIds(player); return roles ? { roles } : {}; })(),
+        ...(player.participationStatus === 'active' || player.participationStatus === 'inactive' ? { participationStatus: player.participationStatus } : {}),
         ...(player.character && typeof player.character === 'object'
           ? {
             ...((player.character as GridObject).id !== undefined ? { championId: String((player.character as GridObject).id) } : {}),

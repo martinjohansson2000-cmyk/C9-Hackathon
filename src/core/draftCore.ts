@@ -72,6 +72,27 @@ export function normalizeDraftRole(value: string): DraftRole | null {
   return role || null;
 }
 
+/**
+ * Maps one explicit GRID `PlayerRole` entry to a canonical lane. Accepts the
+ * raw id/name/type strings GRID may send (e.g. `"top"`, `"TOP_LANE"`,
+ * `"mid-lane"`) and refuses everything else — opaque UUID-style ids never
+ * resolve to a lane, so an unknown role id stays `ROLE UNASSIGNED` instead
+ * of being guessed from slot order or champion history.
+ */
+export function normalizeExplicitRoleId(value: unknown): DraftRole | null {
+  const raw = typeof value === 'string'
+    ? value
+    : value && typeof value === 'object'
+      ? ((value as { id?: unknown }).id ?? (value as { name?: unknown }).name ?? (value as { type?: unknown }).type)
+      : undefined;
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  const direct = normalizeDraftRole(trimmed);
+  if (direct) return direct;
+  const token = trimmed.toLowerCase().replace(/^role[-_ ]/, '').replace(/[-_ ]?(lane|role)$/, '').trim();
+  return token && token !== trimmed.toLowerCase() ? normalizeDraftRole(token) : null;
+}
+
 export function getDraftSequence(firstSide: DraftCoreSide = 'blue'): DraftTurn[] {
   if (firstSide !== 'blue' && firstSide !== 'red') throw new Error('Invalid first-selection side');
   const secondSide: DraftCoreSide = firstSide === 'blue' ? 'red' : 'blue';

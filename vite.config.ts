@@ -7,6 +7,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createGridGraphqlProxyPlugin } from './scripts/gridGraphqlProxy.ts';
+import { createLaunchIngestionRunner } from './scripts/launchIngestion.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -71,12 +72,51 @@ export function createReplayBundlePlugin({ root = __dirname, readFileImpl = read
   };
 }
 
+type LaunchIngestionRunner = ReturnType<typeof createLaunchIngestionRunner>;
+
+/**
+ * Dev/preview-only launch ingestion trigger. POST starts the Node ingestion
+ * sweep (which reads GRID_API_KEY itself from env/.env.local) followed by
+ * the read-only role audit; GET reports progress. The key never reaches the
+ * client, and this middleware does not exist in production builds.
+ */
+export function createLaunchIngestionPlugin({ root = __dirname, runner }: { root?: string; runner?: LaunchIngestionRunner } = {}) {
+  const launchRunner = runner ?? createLaunchIngestionRunner({ projectRoot: root });
+  const middleware = (request: IncomingMessage, response: ServerResponse, next: MiddlewareNext) => {
+    if (!request.url?.startsWith('/api/grid/launch-ingestion')) return next();
+    response.setHeader('Content-Type', 'application/json; charset=utf-8');
+    response.setHeader('Cache-Control', 'no-store');
+    if (request.method === 'POST') {
+      void launchRunner.start();
+      response.statusCode = 202;
+      response.end(JSON.stringify(launchRunner.getStatus()));
+      return;
+    }
+    if (request.method === 'GET') {
+      response.statusCode = 200;
+      response.end(JSON.stringify(launchRunner.getStatus()));
+      return;
+    }
+    response.statusCode = 405;
+    response.end(JSON.stringify({ error: 'Method not allowed' }));
+  };
+  return {
+    name: 'grid-launch-ingestion',
+    configureServer(server: ViteDevServer) {
+      server.middlewares.use(middleware);
+    },
+    configurePreviewServer(server: PreviewServer) {
+      server.middlewares.use(middleware);
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => {
   const localEnv = loadEnv(mode, __dirname, '');
   if (!process.env.GRID_API_KEY && localEnv.GRID_API_KEY) process.env.GRID_API_KEY = localEnv.GRID_API_KEY;
 
   return {
-    plugins: [createReplayBundlePlugin(), createGridGraphqlProxyPlugin(), tailwindcss(), react()],
+    plugins: [createReplayBundlePlugin(), createLaunchIngestionPlugin(), createGridGraphqlProxyPlugin(), tailwindcss(), react()],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, './src'),

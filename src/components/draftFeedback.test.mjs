@@ -53,16 +53,18 @@ test('archive support formats report unknown counts as unavailable rather than z
 
 test('ban evidence prose separates observed signals from unobserved motive', () => {
   const withEvidence = formatBanEvidence(['patch-ban-history', 'opponent-player-pool']);
-  assert.match(withEvidence.summary, /I can see these recorded signals/);
+  assert.match(withEvidence.summary, /Recorded signals:/);
   assert.match(withEvidence.summary, /patch ban history/);
-  assert.match(withEvidence.boundary, /cannot observe a coach-stated motive/);
-  assert.match(formatBanEvidence([]).summary, /no matched recorded ban signal/);
+  assert.match(withEvidence.boundary, /cannot be observed or verified/);
+  assert.doesNotMatch(withEvidence.boundary, /\bI (can|cannot)\b/);
+  assert.match(formatBanEvidence([]).summary, /No matched recorded ban signal/);
 });
 
 test('Match Data Hub boundary copy does not imply complete replay telemetry', () => {
   const copy = getMatchHubDataBoundary();
   assert.match(copy, /no chronological pick\/ban log/);
-  assert.match(copy, /cannot verify draft order or telemetry completeness/);
+  assert.match(copy, /cannot be verified/);
+  assert.doesNotMatch(copy, /\bI (can|cannot)\b/);
 });
 
 test('lookahead perspective labels follow the selected coaching side', () => {

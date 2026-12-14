@@ -3,7 +3,8 @@ import { getDraftSequence } from '../core/draftCore.ts';
 import type { DraftMacroGame } from './DraftTacticalAnalysis.ts';
 
 export const LEGACY_DRAFT_TURN_INDEX_VERSION = 3 as const;
-export const DRAFT_TURN_INDEX_VERSION = 4 as const;
+export const PREVIOUS_DRAFT_TURN_INDEX_VERSION = 4 as const;
+export const DRAFT_TURN_INDEX_VERSION = 5 as const;
 
 export interface DraftScoutingAction {
   sequenceNumber: number;
@@ -20,6 +21,7 @@ export interface DraftScoutingGame {
   gameNumber: number;
   patch?: string;
   startedAt?: string;
+  winnerTeamId?: string;
   actions: DraftScoutingAction[];
 }
 
@@ -40,7 +42,7 @@ export interface DraftPickTurnSummary {
 }
 
 export interface DraftTurnHistoryIndex {
-  version: typeof DRAFT_TURN_INDEX_VERSION | typeof LEGACY_DRAFT_TURN_INDEX_VERSION;
+  version: typeof DRAFT_TURN_INDEX_VERSION | typeof PREVIOUS_DRAFT_TURN_INDEX_VERSION | typeof LEGACY_DRAFT_TURN_INDEX_VERSION;
   generatedAt: string;
   latestPatch?: string;
   completedGames: number;
@@ -142,6 +144,7 @@ function isDraftScoutingGame(value: unknown): value is DraftScoutingGame {
     || value.gameNumber < 1 || value.gameNumber > 5
     || (value.patch !== undefined && typeof value.patch !== 'string')
     || (value.startedAt !== undefined && (typeof value.startedAt !== 'string' || !Number.isFinite(Date.parse(value.startedAt))))
+    || (value.winnerTeamId !== undefined && (typeof value.winnerTeamId !== 'string' || value.winnerTeamId.length === 0))
     || value.actions.length !== 20) return false;
 
   const teamBySide = new Map<TeamSide, string>();
@@ -183,8 +186,10 @@ export function isDraftTurnHistoryIndex(value: unknown): value is DraftTurnHisto
     && new Set(value.scoutingGames.map((game) => (game as DraftScoutingGame).gameId)).size === value.scoutingGames.length;
   const validScoutingVersion = value.version === DRAFT_TURN_INDEX_VERSION
     ? hasScoutingGames
-    : value.version === LEGACY_DRAFT_TURN_INDEX_VERSION
-      && (value.scoutingGames === undefined || hasScoutingGames);
+    : value.version === PREVIOUS_DRAFT_TURN_INDEX_VERSION
+      ? hasScoutingGames
+      : value.version === LEGACY_DRAFT_TURN_INDEX_VERSION
+        && (value.scoutingGames === undefined || hasScoutingGames);
 
   return validScoutingVersion
     && typeof value.generatedAt === 'string'

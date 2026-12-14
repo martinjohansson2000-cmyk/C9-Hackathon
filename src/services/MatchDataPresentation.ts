@@ -1,6 +1,6 @@
 import type { GridTeam, SelectedTeam, TeamSide } from '../types/Draft.ts';
 import type { GridDraftLineup, GridGame, GridSeries } from '../types/MatchData.ts';
-import { DRAFT_ROLES, normalizeDraftRole } from '../core/draftCore.ts';
+import { DRAFT_ROLES, normalizeDraftRole, normalizeExplicitRoleId } from '../core/draftCore.ts';
 
 export function getMatchDataHubView(loading: boolean, seriesCount: number): 'loading' | 'empty' | 'populated' {
   if (loading) return 'loading';
@@ -122,22 +122,108 @@ export function orderPlayersByDraftRole<T extends { playerId: string; role?: str
     .map(({ player, role, roleSource }) => Object.assign({}, player, { role, roleSource }));
 }
 
+export type ExplicitRoleSource = 'explicit' | 'profile' | 'manual' | 'unassigned';
+
+/**
+ * The single lane named by a GRID `roles` list, when that list names exactly
+ * one lane. An empty list (what the Open Access tier currently returns), an
+ * opaque role id, or a multi-lane flex list does not name an assigned lane,
+ * so it resolves to `null` rather than guessing.
+ */
+export function explicitLaneFromRoles(roles: readonly unknown[] | undefined | null): DraftRole | null {
+  if (!roles) return null;
+  const lanes = [...new Set(roles.map(normalizeExplicitRoleId).filter((role): role is DraftRole => Boolean(role)))];
+  return lanes.length === 1 ? lanes[0]! : null;
+}
+
+/**
+ * Explicit-only role resolution for display: a player's role is shown only
+ * when verified source data actually carries it, in strict provenance
+ * order — a recorded role string, a roster `recordedRole`, or a
+ * single-lane GRID `roles` list (all labeled `roleSource: 'explicit'`);
+ * otherwise a single-lane verified player-profile role from GRID Central
+ * Data (`profileRoles`, labeled `'profile'`); otherwise a single-lane
+ * curated manual override (`manualRoles`, labeled `'manual'`, never
+ * presented as GRID API data). Missing roles stay `null` (rendered as
+ * ROLE UNASSIGNED with its warning, `roleSource: 'unassigned'`) — no
+ * slot-order, champion-metadata, or history inference ever fabricates a
+ * lane, multi-lane flex lists (match, profile, or manual) never resolve
+ * to a single game lane, and contested claims fall back to ROLE
+ * UNASSIGNED: profile/manual lanes duplicating an explicit lane, a kept
+ * profile lane (for manual), or another claim of the same provenance in
+ * the same lineup are withheld rather than duplicated. Players with
+ * resolved roles sort canonically; unassigned players keep their
+ * original order at the end.
+ */
+export function resolveExplicitPlayerRoles<T extends { role?: string | null; roles?: readonly unknown[]; recordedRole?: string | null; profileRoles?: readonly string[]; manualRoles?: readonly string[] }>(players: readonly T[]): Array<T & { role: string | null; roleSource: ExplicitRoleSource }> {
+  const assigned = players.map((player) => {
+    const fromRole = typeof player.role === 'string' && player.role ? normalizeDraftRole(player.role) : null;
+    const fromRecorded = fromRole ? null : (typeof player.recordedRole === 'string' && player.recordedRole ? normalizeDraftRole(player.recordedRole) : null);
+    const fromRoles = fromRole || fromRecorded ? null : explicitLaneFromRoles(player.roles);
+    const fromProfile = fromRole || fromRecorded || fromRoles ? null : explicitLaneFromRoles(player.profileRoles);
+    const fromManual = fromRole || fromRecorded || fromRoles || fromProfile ? null : explicitLaneFromRoles(player.manualRoles);
+    const lane = fromRole ?? fromRecorded ?? fromRoles ?? fromProfile ?? fromManual;
+    const role = lane && DRAFT_ROLES.includes(lane) ? lane : null;
+    const roleSource: ExplicitRoleSource = !role ? 'unassigned' : fromManual ? 'manual' : fromProfile ? 'profile' : 'explicit';
+    return { ...player, role, roleSource };
+  });
+  // Profile and manual roles are registration-level, not per-game
+  // assignments: a claim is only shown when uncontested within this
+  // lineup. Colliding with a higher-precedence lane, or with another
+  // claim of the same provenance, demotes it back to ROLE UNASSIGNED
+  // instead of picking a winner or showing two players in one lane.
+  const explicitLanes = new Set(assigned.filter((player) => player.roleSource === 'explicit').map((player) => player.role));
+  const countLanes = (source: ExplicitRoleSource) => {
+    const counts = new Map<string, number>();
+    for (const player of assigned) {
+      if (player.roleSource === source && player.role) counts.set(player.role, (counts.get(player.role) ?? 0) + 1);
+    }
+    return counts;
+  };
+  const profileLaneCounts = countLanes('profile');
+  const afterProfile = assigned.map((player) => {
+    if (player.roleSource !== 'profile' || !player.role) return player;
+    if (explicitLanes.has(player.role) || (profileLaneCounts.get(player.role) ?? 0) > 1) {
+      return { ...player, role: null, roleSource: 'unassigned' as ExplicitRoleSource };
+    }
+    return player;
+  });
+  const keptProfileLanes = new Set(afterProfile.filter((player) => player.roleSource === 'profile').map((player) => player.role));
+  const manualLaneCounts = new Map<string, number>();
+  for (const player of afterProfile) {
+    if (player.roleSource === 'manual' && player.role) {
+      manualLaneCounts.set(player.role, (manualLaneCounts.get(player.role) ?? 0) + 1);
+    }
+  }
+  const settled = afterProfile.map((player) => {
+    if (player.roleSource !== 'manual' || !player.role) return player;
+    if (explicitLanes.has(player.role) || keptProfileLanes.has(player.role) || (manualLaneCounts.get(player.role) ?? 0) > 1) {
+      return { ...player, role: null, roleSource: 'unassigned' as ExplicitRoleSource };
+    }
+    return player;
+  });
+  return settled
+    .map((player, index) => ({ player, index }))
+    .sort((left, right) => {
+      const leftRank = left.player.role ? TEAM_ROLE_ORDER.get(left.player.role as DraftRole) ?? Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER;
+      const rightRank = right.player.role ? TEAM_ROLE_ORDER.get(right.player.role as DraftRole) ?? Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER;
+      return leftRank - rightRank || left.index - right.index;
+    })
+    .map(({ player }) => player);
+}
+
 export function createSelectedTeam(
   game: GridGame,
   lineup: GridDraftLineup,
   side: TeamSide,
   metadata?: GridTeam,
-  roleCandidatesByChampion?: ReadonlyMap<number, readonly string[]>,
 ): SelectedTeam {
   const isTeam1 = game.team1Side === side;
   const teamId = isTeam1 ? game.team1Id : game.team2Id;
   const gameName = isTeam1 ? game.team1Name : game.team2Name;
   const name = gameName.trim() || metadata?.name;
   const rows = lineup[side];
-  const orderedRows = orderPlayersByDraftRole(rows.map((pick) => ({
-    ...pick,
-    roleCandidates: roleCandidatesByChampion?.get(pick.championId),
-  })));
+  const orderedRows = resolveExplicitPlayerRoles(rows);
   const resolvedRoles = orderedRows.map((pick) => typeof pick.role === 'string' ? normalizeDraftRole(pick.role) : null);
   const hasCompleteRoster = rows.length === DRAFT_ROLES.length
     && orderedRows.length === DRAFT_ROLES.length

@@ -60,4 +60,30 @@ test('uses a patch-specific Data Dragon version when the patch is known', () => 
   assert.equal(dataDragonVersionForPatch('16.19', '16.20.1'), '16.19.1');
   assert.equal(dataDragonVersionForPatch('16.19.2', '16.20.1'), '16.19.2');
   assert.equal(dataDragonVersionForPatch(undefined, '16.20.1'), '16.20.1');
+  assert.equal(dataDragonVersionForPatch('26.19', '16.20.1'), '16.19.1', 'canonical year-format patches map back to season-format Data Dragon versions');
+  assert.equal(dataDragonVersionForPatch('25.17', '16.20.1'), '15.17.1');
+});
+
+test('resolves all three trinket icons by numeric id and by display name', () => {
+  const catalog = buildItemIconCatalog({ data: {
+    '3340': { name: 'Stealth Ward' },
+    '3363': { name: 'Farsight Alteration' },
+    '3364': { name: 'Oracle Lens' },
+  } }, '16.19.1');
+  for (const [id, name] of [['3340', 'Stealth Ward'], ['3363', 'Farsight Alteration'], ['3364', 'Oracle Lens']]) {
+    assert.equal(
+      getItemIconUrl({ id, name }, catalog),
+      `https://ddragon.leagueoflegends.com/cdn/16.19.1/img/item/${id}.png`,
+    );
+    assert.equal(
+      getItemIconUrl({ id: `grid-uuid-${id}`, name }, catalog),
+      `https://ddragon.leagueoflegends.com/cdn/16.19.1/img/item/${id}.png`,
+      `${name} resolves from a GRID record without a numeric id`,
+    );
+    assert.equal(
+      getItemIconUrl({ id }, catalog),
+      `https://ddragon.leagueoflegends.com/cdn/16.19.1/img/item/${id}.png`,
+      `${id} resolves from its numeric id alone`,
+    );
+  }
 });

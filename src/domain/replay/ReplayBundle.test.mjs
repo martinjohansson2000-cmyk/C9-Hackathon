@@ -50,5 +50,8 @@ test('validates optional explicitly-bound Match-v5 coordinates inside a bundle',
 test('validates source provenance for archive-event and Series State snapshot bundles', () => {
   assert.equal(isGameReplayBundle({ ...bundle, source: 'grid-events' }), true);
   assert.equal(isGameReplayBundle({ ...bundle, source: 'grid-series-state' }), true);
+  assert.equal(isGameReplayBundle({ ...bundle, source: 'grid-series-state', sources: ['grid-series-state', 'grid-file-download'] }), true);
+  assert.equal(isGameReplayBundle({ ...bundle, source: 'grid-series-state', sources: ['grid-file-download'] }), false);
   assert.equal(isGameReplayBundle({ ...bundle, source: 'untrusted-source' }), false);
+  assert.equal(isGameReplayBundle({ ...bundle, sources: ['grid-events', 'grid-events'] }), false);
 });

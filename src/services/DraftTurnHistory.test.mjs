@@ -18,6 +18,7 @@ const scoutingGame = {
   gameNumber: 1,
   patch: '16.23',
   startedAt: '2026-02-28T00:00:00Z',
+  winnerTeamId: 'team-a',
   actions: getDraftSequence('blue').map(({ side, type }, index) => ({
     sequenceNumber: index + 1,
     teamId: side === 'blue' ? 'team-a' : 'team-b',
@@ -65,9 +66,10 @@ const index = {
   scoutingGames: [scoutingGame],
 };
 
-test('turn index v4 validates scouting chronology and retains v3 compatibility', () => {
-  assert.equal(DRAFT_TURN_INDEX_VERSION, 4);
+test('turn index v5 validates scouting chronology and retains v3/v4 compatibility', () => {
+  assert.equal(DRAFT_TURN_INDEX_VERSION, 5);
   assert.equal(isDraftTurnHistoryIndex(index), true);
+  assert.equal(isDraftTurnHistoryIndex({ ...index, version: 4 }), true);
   assert.equal(isDraftTurnHistoryIndex({ ...index, version: 3, scoutingGames: undefined }), true);
   assert.equal(isDraftTurnHistoryIndex({ ...index, scoutingGames: undefined }), false);
   assert.equal(isDraftTurnHistoryIndex({ ...index, version: 2 }), false);

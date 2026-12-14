@@ -39,6 +39,9 @@ test('strict match schema validates patch, player identity, roles, and nested re
   assert.equal(GridRosterRowSchema.safeParse({ game_id: 'g1', player_id: 1001, team_id: 'blue-1', character_name: 'Rakan', title: 'lol' }).success, true);
   assert.equal(GridRosterRowSchema.safeParse({ game_id: 'g1', player_id: 'p1', team_id: 'blue-1', character_name: 'Rakan', unused: 'vendor field' }).success, false);
   assert.equal(parseGridRosterRow({ game_id: 'g1', player_id: 'p1', team_id: 'blue-1', character_name: 'Rakan', unused: 'vendor field' }).success, true);
+  const withRole = parseGridRosterRow({ game_id: 'g1', player_id: 'p1', team_id: 'blue-1', character_name: 'Rakan', role: 'Support' });
+  assert.equal(withRole.success, true, 'an explicit roster role column is forwarded when present');
+  assert.equal(withRole.data.role, 'Support');
   assert.equal(GridRosterRowSchema.safeParse({ game_id: '', player_id: 'p1', team_id: 'blue-1', character_name: 'Rakan' }).success, false);
 });
 

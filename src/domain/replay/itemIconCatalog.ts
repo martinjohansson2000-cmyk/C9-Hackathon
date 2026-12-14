@@ -30,8 +30,15 @@ function itemLookupName(name: string): string {
 export function dataDragonVersionForPatch(patch: string | undefined, fallbackVersion: string): string {
   const normalized = patch?.trim();
   if (!normalized) return fallbackVersion;
+  const twoPart = normalized.match(/^(\d{1,2})\.(\d{1,2})$/);
+  if (twoPart) {
+    const prefix = Number(twoPart[1]);
+    // Canonical year-format patches (26.17) map back to Data Dragon's
+    // season-format versions (16.17.1); legacy season strings pass through.
+    const season = prefix >= 20 && prefix <= 29 ? prefix - 10 : prefix;
+    return `${season}.${twoPart[2]}.1`;
+  }
   if (/^\d+\.\d+\.\d+$/.test(normalized)) return normalized;
-  if (/^\d+\.\d+$/.test(normalized)) return `${normalized}.1`;
   return fallbackVersion;
 }
 

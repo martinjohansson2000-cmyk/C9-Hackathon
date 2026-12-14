@@ -112,6 +112,28 @@ test('merges partial entity updates while keeping inventory observations event-l
   assert.equal(snapshot.teams[0].objectivesObserved, true);
 });
 
+test('snapshot carries explicit GRID role ids and participation status without inventing lanes', () => {
+  const replay = new ReplayBuilder('series-1');
+  replay.push(envelope(600, [{
+    id: 'blue',
+    side: 'blue',
+    players: [
+      { id: 'player-1', name: 'One', roles: [{ id: 'top-lane' }], participationStatus: 'active', character: { id: 'champ-1', name: 'Champion One' } },
+      { id: 'player-2', name: 'Two', roles: [], participationStatus: 'inactive' },
+      { id: 'player-3', name: 'Three', roles: ['opaque-uuid-role'], participationStatus: 'bogus' },
+    ],
+  }]));
+
+  const players = replay.at('game-1', 15).teams[0].players;
+  assert.deepEqual(players[0].roles, ['top-lane']);
+  assert.equal(players[0].participationStatus, 'active');
+  assert.equal(players[0].role, undefined, 'no lane is synthesized from the raw role id at snapshot time');
+  assert.equal(players[1].roles, undefined, 'an empty roles list stays absent rather than becoming a lane');
+  assert.equal(players[1].participationStatus, 'inactive');
+  assert.deepEqual(players[2].roles, ['opaque-uuid-role']);
+  assert.equal(players[2].participationStatus, undefined, 'unknown participation values are dropped');
+});
+
 test('exposes recorded KDA, level, gold, and lane-plus-jungle CS while leaving absent metrics null', () => {
   const replay = new ReplayBuilder('series-1');
   replay.push(envelope(600, [{

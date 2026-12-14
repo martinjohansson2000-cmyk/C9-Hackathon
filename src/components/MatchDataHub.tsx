@@ -1,9 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { gridDataService } from '../services/GridDataService.ts';
 import { getChampionIconUrl, handleChampionIconError } from '../services/ChampionService.ts';
-import { createSelectedTeam, filterGridSeries, getGridGameSides, groupGridGamesBySeries, orderPlayersByDraftRole } from '../services/MatchDataPresentation.ts';
+import { createSelectedTeam, filterGridSeries, getGridGameSides, groupGridGamesBySeries, resolveExplicitPlayerRoles } from '../services/MatchDataPresentation.ts';
 import { CoachDrawer } from './CoachDrawer.tsx';
-import type { CoachSection } from './coachTabGuidance.ts';
+import { shouldAutoActivateLiveTab, type CoachSection } from './coachTabGuidance.ts';
 import type { Champion } from '../types/Champion.ts';
 import type { DraftState, SelectedTeam, TeamSide } from '../types/Draft.ts';
 import type { DraftInsights } from '../services/DraftAnalysis.ts';
@@ -12,6 +12,10 @@ import type { DraftMacroGame } from '../services/DraftTacticalAnalysis.ts';
 import { TeamMark } from './TeamMark.tsx';
 import { getMatchHubDataBoundary } from './draftFeedback.ts';
 import { buildMatchHubCoachContext } from './matchHubCoachContext.ts';
+import { resolveHubDraftActions, type HubDraftActionSummary } from './hubDraftActionSummary.ts';
+
+export type { HubDraftActionSummary } from './hubDraftActionSummary.ts';
+import { formatPatchLabel } from '../core/patchMeta.ts';
 import { ReplayStage } from './replay/ReplayStage.tsx';
 
 type LoadedReplayData = NonNullable<Awaited<ReturnType<typeof gridDataService.getReplayData>>>;
@@ -31,26 +35,36 @@ function gameKey(seriesId: string, gameNumber: number): string {
   return `${seriesId}:${gameNumber}`;
 }
 
-function GameLineup({ lineup, side, championById, team }: {
+function formatGameStart(startedAt: string | undefined): string {
+  if (!startedAt || !Number.isFinite(Date.parse(startedAt))) return '';
+  const date = new Date(startedAt);
+  return `${date.toLocaleDateString()} · ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}`;
+}
+
+function GameLineup({ lineup, side, championById, team, draftActions = [] }: {
   lineup: GridDraftLineup;
   side: TeamSide;
   championById: Map<number, Champion>;
   team: SelectedTeam;
+  draftActions?: HubDraftActionSummary[];
 }) {
-  const picks = orderPlayersByDraftRole(lineup[side]
+  const picks = resolveExplicitPlayerRoles(lineup[side]
     .filter((pick) => championById.has(pick.championId))
     .map((pick) => ({
       ...pick,
-      role: (team.players || []).find((player) => player.playerId === pick.playerId)?.role || pick.role,
-      roleCandidates: championById.get(pick.championId)?.roles,
+      role: (team.players || []).find((player) => player.playerId === pick.playerId)?.role || pick.role || null,
     })));
+  const sideActions = draftActions.filter((action) => action.side === side);
+  const bans = sideActions.filter((action) => action.type === 'ban').sort((a, b) => a.sequenceNumber - b.sequenceNumber);
+  const pickOrderByChampion = new Map(sideActions.filter((action) => action.type === 'pick').map((action, index) => [action.championId, action.pickSlot ?? index + 1] as const));
   const teamName = team.name || `${side.toUpperCase()} SIDE`;
+  const unassignedRoleCount = picks.filter((pick) => pick.roleSource === 'unassigned').length;
 
   return (
     <section className={`hub-lineup-side hub-lineup-${side}`} aria-label={`${side} side recorded roster picks`}>
       <header className="hub-lineup-heading">
         <TeamMark team={{ name: teamName, region: team.region || '' }} compact />
-        <div><h4>{teamName}</h4>{team.region && <small>{team.region}</small>}</div>
+        <div><h4>{teamName} <span className={`hub-side-badge hub-side-${side}`}>{side.toUpperCase()}</span></h4>{team.region && <small>{team.region}</small>}{unassignedRoleCount > 0 && <span className="hub-lineup-role-warning" data-role-source="unassigned" title="Warning: no explicit role data in GRID records for these players (missing-explicit-role)">⚠ {unassignedRoleCount} ROLE UNASSIGNED</span>}</div>
       </header>
       {picks.length === 0
         ? <p>No roster picks are recorded.</p>
@@ -58,17 +72,29 @@ function GameLineup({ lineup, side, championById, team }: {
           const champion = championById.get(pick.championId);
           if (!champion) return null;
           const role = pick.role;
+          const pickOrder = pickOrderByChampion.get(pick.championId);
           return (
             <div className="hub-lineup-pick" key={`${pick.playerId}-${pick.championId}`}>
               <img src={getChampionIconUrl(champion)} alt="" onError={(event) => handleChampionIconError(event, champion)} />
               <div className="hub-lineup-copy">
                 <span className="hub-lineup-champion">{champion.name}</span>
                 {pick.playerName && <strong className="hub-lineup-player">{pick.playerName}</strong>}
-                {role && <small className="hub-lineup-role">{role}</small>}
+                <small className={`hub-lineup-role${role ? '' : ' is-role-unassigned'}`} data-role-source={pick.roleSource} title={pick.roleSource === 'manual' ? 'Manual role override from curated roster file (not GRID API data)' : pick.roleSource === 'profile' ? 'Verified player-profile role from GRID Central Data (not a per-game lane assignment)' : role ? 'Explicit role from GRID data' : 'Warning: no explicit role in GRID data (missing-explicit-role)'}>{role || '⚠ ROLE UNASSIGNED'}{pickOrder !== undefined ? ` · PICK ${pickOrder}` : ''}</small>
               </div>
             </div>
           );
         })}
+      <div className="hub-lineup-bans" aria-label={`${side} side bans`}>
+        <span>{side === 'blue' ? 'BANS B1–B5' : 'BANS R1–R5'}</span>
+        {bans.length > 0
+          ? bans.map((ban, index) => {
+            const champion = championById.get(ban.championId);
+            return champion
+              ? <span className="hub-lineup-ban" key={`${ban.championId}-${ban.sequenceNumber}`}><img src={getChampionIconUrl(champion)} alt="" onError={(event) => handleChampionIconError(event, champion)} /><small>{side === 'blue' ? 'B' : 'R'}{index + 1} · {champion.name}</small></span>
+              : null;
+          })
+          : <small>Ban order not recorded for this game</small>}
+      </div>
     </section>
   );
 }
@@ -79,6 +105,14 @@ export function MatchDataHub({ series, games, champions, draftState, insights, l
   const [selectedGameKey, setSelectedGameKey] = useState<string | null>(null);
   const [coachOpen, setCoachOpen] = useState(false);
   const [coachTab, setCoachTab] = useState<CoachSection>('opponent');
+  const draftWasActiveRef = useRef(false);
+  const draftIsActive = draftState.phase === 'ban' || draftState.phase === 'pick';
+  useEffect(() => {
+    if (shouldAutoActivateLiveTab(draftWasActiveRef.current, draftIsActive)) {
+      setCoachTab('live');
+    }
+    draftWasActiveRef.current = draftIsActive;
+  }, [draftIsActive]);
   const [lineups, setLineups] = useState<Record<string, GridDraftLineup>>({});
   const [loadingGames, setLoadingGames] = useState<Record<string, boolean>>({});
   const [replayData, setReplayData] = useState<Record<string, LoadedReplayData | null>>({});
@@ -86,6 +120,10 @@ export function MatchDataHub({ series, games, champions, draftState, insights, l
   const [replayErrors, setReplayErrors] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const championById = useMemo(() => new Map(champions.map((champion) => [champion.id, champion])), [champions]);
+  const championIdByName = useMemo(
+    () => new Map(champions.map((champion) => [champion.name.trim().toLowerCase(), champion.id] as const)),
+    [champions],
+  );
   const gamesBySeries = useMemo(() => groupGridGamesBySeries(games), [games]);
   const filteredSeries = useMemo(() => filterGridSeries(series, gamesBySeries, query), [gamesBySeries, query, series]);
   const selectedSeries = series.find((item) => item.seriesId === selectedSeriesId) || null;
@@ -97,13 +135,28 @@ export function MatchDataHub({ series, games, champions, draftState, insights, l
     if (!selectedGame) return null;
     const sides = getGridGameSides(selectedGame);
     return {
-      blue: createSelectedTeam(selectedGame, selectedLineup || EMPTY_LINEUP, 'blue', gridDataService.getTeamById(sides.blue.teamId), new Map(champions.map((champion) => [champion.id, champion.roles]))),
-      red: createSelectedTeam(selectedGame, selectedLineup || EMPTY_LINEUP, 'red', gridDataService.getTeamById(sides.red.teamId), new Map(champions.map((champion) => [champion.id, champion.roles]))),
+      blue: createSelectedTeam(selectedGame, selectedLineup || EMPTY_LINEUP, 'blue', gridDataService.getTeamById(sides.blue.teamId)),
+      red: createSelectedTeam(selectedGame, selectedLineup || EMPTY_LINEUP, 'red', gridDataService.getTeamById(sides.red.teamId)),
     };
-  }, [champions, selectedGame, selectedLineup]);
+  }, [selectedGame, selectedLineup]);
   const coachContext = useMemo(() => selectedSeries && selectedGame && selectedTeams
     ? buildMatchHubCoachContext(selectedSeries, selectedGame, selectedTeams)
     : null, [selectedGame, selectedSeries, selectedTeams]);
+  const selectedDraftActions = useMemo<HubDraftActionSummary[]>(() => {
+    if (!selectedGame || !selectedSides) return [];
+    const sides = { blueTeamId: selectedSides.blue.teamId, redTeamId: selectedSides.red.teamId };
+    // Replay-bundle actions carry GRID UUID champion ids (Series State
+    // draftable ids), resolved to Data Dragon ids via the recorded
+    // champion name. International games have no regional scouting
+    // fallback, so this path must not drop them on the UUID shape.
+    const replayActions = replayData[selectedGameKey || '']?.gameMetadata?.draftActions;
+    const fromReplay = replayActions?.length
+      ? resolveHubDraftActions(replayActions, sides, championIdByName)
+      : [];
+    if (fromReplay.length > 0) return fromReplay;
+    const scoutingGame = insights?.draftTurnIndex?.scoutingGames?.find((entry) => entry.gameId === selectedGame.gameId);
+    return resolveHubDraftActions(scoutingGame?.actions ?? [], sides, championIdByName);
+  }, [championIdByName, insights, replayData, selectedGame, selectedGameKey, selectedSides]);
   const selectedReplay = selectedGameKey ? replayData[selectedGameKey] : undefined;
   const selectedReplayLoading = selectedGameKey ? loadingReplay[selectedGameKey] || false : false;
   const selectedReplayError = selectedGameKey ? replayErrors[selectedGameKey] : undefined;
@@ -157,7 +210,7 @@ export function MatchDataHub({ series, games, champions, draftState, insights, l
         <div>
           <span className="eyebrow mono">RIFT DRAFT · RESEARCH</span>
           <h1>Match Data Hub</h1>
-          <p>I can inspect GRID game metadata and rosters, then open a time-scrubbable replay when a local replay bundle is available.</p>
+          <p>Inspect GRID game metadata and rosters, then open a time-scrubbable replay when a local replay bundle is available.</p>
         </div>
         <label className="search-wrap hub-search">
           <span className="visually-hidden">Search GRID series and games</span>
@@ -184,7 +237,7 @@ export function MatchDataHub({ series, games, champions, draftState, insights, l
                         <span className="hub-series-topline mono"><span>{item.stage || item.event}</span><span>{itemGames.length} GAMES</span></span>
                         <strong>{item.teams}</strong>
                         <span className="hub-series-event">{item.event}</span>
-                        <small className="mono">{[latestGame?.patch && `PATCH ${latestGame.patch}`, latestGame?.startedAt && Number.isFinite(Date.parse(latestGame.startedAt)) && new Date(latestGame.startedAt).toLocaleDateString()].filter(Boolean).join(' · ')}</small>
+                        <small className="mono">{[latestGame?.patch && `PATCH ${formatPatchLabel(latestGame.patch)}`, latestGame?.startedAt && Number.isFinite(Date.parse(latestGame.startedAt)) && new Date(latestGame.startedAt).toLocaleDateString()].filter(Boolean).join(' · ')}</small>
                       </button>
                     );
                   })}
@@ -205,9 +258,9 @@ export function MatchDataHub({ series, games, champions, draftState, insights, l
                         : game.winnerTeamId === game.team2Id ? game.team2Name : '';
                       return (
                         <button type="button" className={`hub-game-option${selectedGameKey === key ? ' is-selected' : ''}`} key={key} onClick={() => void selectGame(selectedSeries, game)}>
-                          <span><strong>GAME {game.gameNumber}</strong><small>{game.patch ? `PATCH ${game.patch}` : 'PATCH UNRECORDED'}</small></span>
+                          <span><strong>GAME {game.gameNumber}</strong><small>{game.patch ? `PATCH ${formatPatchLabel(game.patch)}` : 'PATCH UNRECORDED'}</small></span>
                           <span className="hub-game-option-teams">{sides.blue.name} <i>vs.</i> {sides.red.name}</span>
-                          <small className="hub-game-option-meta mono">{[game.startedAt && Number.isFinite(Date.parse(game.startedAt)) && new Date(game.startedAt).toLocaleDateString(), game.finished && winner && `${winner} WON`].filter(Boolean).join(' · ')}</small>
+                          <small className="hub-game-option-meta mono">{[formatGameStart(game.startedAt), game.finished && winner && `${winner} WON`].filter(Boolean).join(' · ')}</small>
                           {loadingGames[key] && <small className="hub-game-loading" role="status">LOADING ROSTER…</small>}
                         </button>
                       );
@@ -221,8 +274,8 @@ export function MatchDataHub({ series, games, champions, draftState, insights, l
                 : <>
                   <header className="hub-details-header">
                     <span className="eyebrow mono">GAME {selectedGame.gameNumber} · GRID RECORD</span>
-                    <h2>{selectedSides.blue.name} <span>vs.</span> {selectedSides.red.name}</h2>
-                    <p className="mono">{[selectedGame.patch && `PATCH ${selectedGame.patch}`, selectedGame.startedAt && Number.isFinite(Date.parse(selectedGame.startedAt)) && new Date(selectedGame.startedAt).toLocaleDateString(), selectedGame.finished && selectedWinner && `${selectedWinner} WON`].filter(Boolean).join(' · ')}</p>
+                    <h2><span className="hub-side-badge hub-side-blue">BLUE</span> {selectedSides.blue.name} <span>vs.</span> {selectedSides.red.name} <span className="hub-side-badge hub-side-red">RED</span></h2>
+                    <p className="mono">{[selectedGame.patch && `PATCH ${formatPatchLabel(selectedGame.patch)}`, formatGameStart(selectedGame.startedAt), selectedGame.finished && selectedWinner && `${selectedWinner} WON`].filter(Boolean).join(' · ')}</p>
                   </header>
                   {loadingGames[selectedGameKey || '']
                     ? <p className="hub-details-status" role="status">Loading recorded roster picks…</p>
@@ -232,8 +285,8 @@ export function MatchDataHub({ series, games, champions, draftState, insights, l
                         ? <>
                           <div className="hub-lineup-teams">
                             {selectedTeams && <>
-                              <GameLineup lineup={selectedLineup} side="blue" championById={championById} team={selectedTeams.blue} />
-                              <GameLineup lineup={selectedLineup} side="red" championById={championById} team={selectedTeams.red} />
+                              <GameLineup lineup={selectedLineup} side="blue" championById={championById} team={selectedTeams.blue} draftActions={selectedDraftActions} />
+                              <GameLineup lineup={selectedLineup} side="red" championById={championById} team={selectedTeams.red} draftActions={selectedDraftActions} />
                             </>}
                           </div>
                           <p className="hub-data-boundary">{getMatchHubDataBoundary()}</p>
@@ -261,6 +314,7 @@ export function MatchDataHub({ series, games, champions, draftState, insights, l
         hasTeams
         state={draftState}
         game={null}
+        reviewContext={selectedGame ? { game: selectedGame, gameMetadata: selectedReplay?.gameMetadata } : undefined}
         teams={coachContext.teams}
         insights={insights}
         gridTeamIds={coachContext.gridTeamIds}

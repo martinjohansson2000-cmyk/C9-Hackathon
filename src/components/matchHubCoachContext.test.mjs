@@ -49,7 +49,7 @@ test('builds Coach context from the selected GRID game side mapping and recorded
   });
   assert.match(context.label, /Regional Playoffs/);
   assert.match(context.label, /GAME 1/);
-  assert.match(context.label, /PATCH 16\.1/);
+  assert.match(context.label, /PATCH 26\.1/);
 });
 
 test('updates the visible scouting context when a different game is selected', () => {
@@ -60,5 +60,5 @@ test('updates the visible scouting context when a different game is selected', (
 
   assert.notEqual(first.label, second.label);
   assert.match(second.label, /GAME 2/);
-  assert.match(second.label, /PATCH 16\.2/);
+  assert.match(second.label, /PATCH 26\.2/);
 });

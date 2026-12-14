@@ -47,6 +47,7 @@ export interface TacticalGame {
   team2Id: string;
   team2Side: TeamSide;
   weight: number;
+  teamWeights?: Record<string, number>;
 }
 
 export type DraftObjectiveKind = 'dragon' | 'herald' | 'void-grubs' | 'baron' | 'atakhan' | 'tower';
@@ -722,7 +723,8 @@ export function reviewDraftMacroPlan(
       if (!teamId || !firstCapture) return;
       const secured = firstCapture.teamId === teamId;
       const won = game.winnerTeamId === teamId;
-      const weight = Math.max(0, game.weight);
+      const rosterWeight = game.teamWeights?.[teamId] ?? 1;
+      const weight = Math.max(0, game.weight) * Math.max(0, Math.min(1, rosterWeight));
       if (secured) {
         gamesWhenSecured += 1;
         winsWhenSecured += Number(won);

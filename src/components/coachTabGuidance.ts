@@ -18,6 +18,15 @@ export interface CoachTabGuidance {
   message: string;
 }
 
+/**
+ * Edge-triggered draft-start detection: fires only on the
+ * inactive → active transition, so the first new draft auto-activates the
+ * Live tab while manual tab switches mid-draft are never overridden.
+ */
+export function shouldAutoActivateLiveTab(previousActive: boolean, nextActive: boolean): boolean {
+  return !previousActive && nextActive;
+}
+
 export function getCoachTabGuidance(tab: CoachSection, readiness: CoachTabReadiness): CoachTabGuidance | null {
   if (!readiness.hasTeams) {
     if (tab === 'opponent') {
@@ -27,7 +36,7 @@ export function getCoachTabGuidance(tab: CoachSection, readiness: CoachTabReadin
       return { title: 'Select both teams', message: 'Choose Blue Side and Red Side so the approach can compare each team’s recorded draft history.' };
     }
     if (tab === 'live') {
-      return { title: 'Choose a matchup', message: 'Select both teams, start the draft, and lock in its first action to unlock live recommendations.' };
+      return { title: 'Choose a matchup', message: 'Select both teams and start the draft to activate live recommendations from the opening ban.' };
     }
     return { title: 'Choose a matchup', message: 'Select both teams, then complete a draft game to unlock its review.' };
   }
@@ -38,12 +47,11 @@ export function getCoachTabGuidance(tab: CoachSection, readiness: CoachTabReadin
     if (readiness.gameStatus !== 'drafting') {
       const message = readiness.gameStatus === 'complete'
         ? 'This game is complete. Select a drafting game to view live analysis.'
-        : 'Start a draft game, then lock in its opening pick or ban to unlock live recommendations.';
+        : 'Start a draft game to activate live recommendations from the opening ban.';
       return { title: 'Live analysis is not ready', message };
     }
-    if (readiness.actionCount === 0) {
-      return { title: 'Live analysis is not ready', message: 'Lock in the opening pick or ban to unlock live recommendations.' };
-    }
+    // Turn 0 (B1 opening ban) is live immediately: no action needs to be
+    // recorded first for the Live tab to render recommendations.
     return null;
   }
 

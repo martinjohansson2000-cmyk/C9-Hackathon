@@ -4,8 +4,8 @@ import { draftTurnIndexManifestOutputs, getDraftValidationError, getObjectiveKin
 import { getDraftSequence } from '../src/core/draftCore.ts';
 import { DRAFT_TURN_INDEX_VERSION } from '../src/services/DraftTurnHistory.ts';
 
-test('draft turn index schema version is v4', () => {
-  assert.equal(DRAFT_TURN_INDEX_VERSION, 4);
+test('draft turn index schema version is v5', () => {
+  assert.equal(DRAFT_TURN_INDEX_VERSION, 5);
 });
 
 test('validates turns from first-action selection priority independently of map side', () => {
@@ -43,6 +43,7 @@ test('scouting records preserve validated chronology, side attribution and globa
   const game = {
     seriesId: 'series-1', gameId: 'game-1', gameNumber: 1, patch: '16.23',
     startedAt: '2026-01-01T10:00:00Z',
+    winnerTeamId: 'red-team',
     team1Id: 'blue-team', team1Side: 'blue', team2Id: 'red-team', team2Side: 'red',
   };
   const actions = getDraftSequence('blue').map(({ side, type }, index) => ({
@@ -61,6 +62,7 @@ test('scouting records preserve validated chronology, side attribution and globa
   assert.equal(record.actions[19].pickSlot, 10);
   assert.equal(record.actions[0].teamId, 'blue-team');
   assert.equal(record.actions[1].side, 'red');
+  assert.equal(record.winnerTeamId, 'red-team');
 });
 
 test('maps GRID objective kills to explicit macro categories', () => {

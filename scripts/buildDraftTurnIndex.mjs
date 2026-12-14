@@ -117,6 +117,7 @@ export function toDraftScoutingGame(game, actions) {
     gameNumber: Number(game.gameNumber || game.game_number),
     ...(game.patch ? { patch: String(game.patch) } : {}),
     ...(game.startedAt || game.started_at ? { startedAt: String(game.startedAt || game.started_at) } : {}),
+    ...(game.winnerTeamId || game.winner_team_id ? { winnerTeamId: String(game.winnerTeamId || game.winner_team_id) } : {}),
     actions: actions.map((action) => ({
       sequenceNumber: Number(action.sequenceNumber),
       teamId: String(action.teamId),

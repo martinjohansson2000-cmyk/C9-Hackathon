@@ -52,6 +52,7 @@
 .replay-player-identity { display: grid; min-width: 0; gap: 1px; align-content: center; }
 .replay-player-identity strong { overflow: hidden; color: var(--text); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .replay-player-identity small { overflow: hidden; color: var(--text-lo); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.replay-player-identity small.is-role-unassigned, .replay-share-row small.is-role-unassigned { color: var(--gold); }
 .replay-player-stats { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px; padding-top: 4px; border-top: 1px solid var(--border); }
 .replay-player-stats > span { display: grid; min-width: 0; gap: 2px; color: var(--text-mid); font-family: var(--font-mono); font-size: 11px; font-variant-numeric: tabular-nums; }
 .replay-player-stats small { color: var(--text-lo); font-size: 11px; letter-spacing: .04em; }
@@ -136,6 +137,7 @@
 .replay-chart-wrap { min-width: 0; }
 .replay-net-worth-svg { display: block; width: 100%; height: auto; min-height: 160px; }
 .replay-chart-grid { stroke: var(--border); stroke-width: 1; }
+.replay-chart-zero-line { stroke: var(--text-lo); stroke-width: 1.5; stroke-dasharray: 5 4; }
 .replay-chart-axis { fill: var(--text-lo); font-family: var(--font-mono); font-size: 11px; }
 .replay-chart-time { font-size: 11px; }
 .replay-chart-line-blue, .replay-chart-line-red { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; }

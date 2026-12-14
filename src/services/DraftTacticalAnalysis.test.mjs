@@ -293,6 +293,25 @@ test('builds a draft-matched opening-river comparison without inventing a fallba
   assert.equal(redPlan.primary.gamesWhenSecured, 6);
 });
 
+test('applies roster-continuity weights to objective evidence without changing raw game counts', () => {
+  const macroGames = Array.from({ length: 12 }, (_, index) => ({
+    gameId: `continuity-${index}`,
+    winnerTeamId: 'blue-team',
+    team1Id: 'blue-team', team1Side: 'blue', team2Id: 'red-team', team2Side: 'red', weight: 1,
+    teamWeights: { 'blue-team': index === 0 ? 0.2 : index === 6 ? 0.6 : 1 },
+    teamChampionIds: { 'blue-team': [99], 'red-team': [2] },
+    objectives: [{ kind: 'dragon', teamId: index < 6 ? 'blue-team' : 'red-team', atSeconds: 360 }],
+  }));
+
+  const plan = reviewDraftMacroPlan('blue', [{ role: 'Mid', championId: 99 }], macroGames);
+  const dragon = plan.objectives.find(({ kind }) => kind === 'dragon');
+
+  assert.equal(dragon.gamesWhenSecured, 6);
+  assert.equal(dragon.gamesWhenNotSecured, 6);
+  assert.equal(dragon.weightedGamesWhenSecured, 5.2);
+  assert.equal(dragon.weightedGamesWhenNotSecured, 5.6);
+});
+
 test('assigns the jungle caller and objective-specific lane checks from the final lineup', () => {
   const assignments = [
     { role: 'Jungle', championId: 5, playerName: 'Jungler' },

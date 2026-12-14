@@ -11,7 +11,7 @@
 - The 17.27% / 37.55% / 49.83% Top-1/3/5 figures in `.draft-lab/report_feature_importance.json` are from the separate historical action-policy ablation. The calibration manifest generated after that report references its exact report hashes, but the two workflows still evaluate different recommenders/targets and their percentages must not be presented as a like-for-like live-versus-model uplift.
 - Live role states are solver assignment shares, not lane probabilities: the core enumerates catalog-compatible assignments with maximum role coverage and distributes weight uniformly across the surviving assignments. The board distinguishes `LOCKED`, `OPEN`, and fractional `FLEX`; the Coach shows role shares and states that picks are not bound to player slots.
 - The offline role-resolution pipeline is a distinct, retrospective estimate. `buildRoleResolution.mjs` maps the order of five active roster rows to Top/Jungle/Mid/Bot/Support when building historical item/player role evidence, then uses a posterior and a 0.70 threshold. Its outputs now state the roster-order proxy, lack of announcement timestamps, partial item coverage, and posterior limitations.
-- The turn-index contract is now version 4: it retains validated v3 turn summaries and adds a per-game, chronological 20-action log for scouting. The browser continues to accept legacy v3 indexes for existing policy evidence, but the currently present public index is still v3 and cannot populate action-order scouting; the new briefing needs a refreshed export.
+- The turn-index contract is now version 5: it retains v4 chronological action logs and adds optional per-game winner metadata. The browser accepts versions 3 and 4 for compatibility; the currently present public index remains v4 and supplies scouting chronology, while winner data can be enriched from `games.csv`.
 - The offline Draft Review protocol/bundle is not a mounted app workspace in `App.tsx`, and there is no `src/components/DraftReview.tsx` in the current tree. `src/services/DraftReview.ts` contains review schemas/reporting logic; keep that service, its tests, bundle generator, queue/key, and docs as an independent human-review workflow.
 
 ## Evidence and how to interpret it
@@ -60,17 +60,19 @@ The saved reports are private local artifacts, not tracked source-of-truth docum
 
 ## Schema and reproducibility fixes
 
-### Draft turn index v4
+### Draft turn index v5
 
-The former v3 index exposed pick-turn aggregates and objective observations but not a full chronological action list. Version 4 adds that list for pre-draft team scouting while preserving existing turn-summary and objective fields:
+Version 4 added full chronological action lists to the former v3 pick-turn aggregates and objective observations. Version 5 adds optional game winners for patch strength and matchup outcomes while preserving v3/v4 compatibility:
 
-- `src/services/DraftTurnHistory.ts` exports `DRAFT_TURN_INDEX_VERSION = 4` and `LEGACY_DRAFT_TURN_INDEX_VERSION = 3`; v4 validation requires scouting records with 20 unique actions, consistent team/side mapping, canonical action order, and global pick slots 1–10.
+- `src/services/DraftTurnHistory.ts` exports `DRAFT_TURN_INDEX_VERSION = 5`, `PREVIOUS_DRAFT_TURN_INDEX_VERSION = 4`, and `LEGACY_DRAFT_TURN_INDEX_VERSION = 3`; v4/v5 scouting records validate 20 unique actions, consistent team/side mapping, canonical order, and global pick slots 1–10. Version 5 accepts an optional `winnerTeamId`.
 - `scripts/buildDraftTurnIndex.mjs` writes the shared version constant.
-- `src/services/GridDataService.ts` accepts v3 and v4 through `isDraftTurnHistoryIndex`; malformed indexes are omitted, and the scouting UI reports refresh-required for a valid legacy v3 index.
+- `src/services/GridDataService.ts` accepts v3, v4, and v5 through `isDraftTurnHistoryIndex`; malformed indexes are omitted, and patch/matchup data is built only from valid indexed games.
 - `src/core/teamScouting.ts` computes observed pick/ban presence, patch or recent-window movement, average pick slots, same-game duos, and same-phase consecutive team picks. These descriptive rates use selected indexed team drafts as denominators and are separate from live scores, selection probabilities, outcome models, and coach intent. UI support labels are sample-size bands only: limited under 8 drafts, moderate at 8–19, strong at 20+; trend comparisons require at least 3 games per window by default.
-- `DraftTurnHistory.test.mjs`, `buildDraftTurnIndex.test.mjs`, `GridDataService.test.mjs`, and `teamScouting.test.mjs` cover v4 records, v3 compatibility, malformed/stale indexes, side/window filters, sample fallback, pick slots, and pair definitions.
+- `src/core/patchMeta.ts` builds the global patch champion table and directional head-to-head matrix. Same-role samples require a unique explicit role assignment for both champions; ambiguous role collisions are not counted. Counter-protection cards require at least four games in the pair and comparison groups plus the documented win-rate threshold.
+- `src/domain/replay/ReplayBundle.ts` optionally validates patch/result metadata, ordered picks/bans, roles, team and player performance fields; older bundles without this metadata remain valid. `scripts/buildReplayBundles.mjs` requests draft actions when available and uses local game metadata as a fallback without exposing GRID credentials to the client.
+- `DraftTurnHistory.test.mjs`, `buildDraftTurnIndex.test.mjs`, `GridDataService.test.mjs`, `patchMeta.test.mjs`, `draftApproach.test.mjs`, `buildReplayBundles.test.mjs`, and `gridSeriesState.test.mjs` cover v3/v4 compatibility, v5 records, patch-window fallback, strict counter gates, role collisions, optional bundle fields, and query fallbacks.
 
-The builder targets `public/grid-data/derived/draft-turn-index.json`; the current file is version 3, so it remains valid for legacy evidence but displays the scouting refresh-required state. No index or private `.draft-lab` artifacts were generated for the scouting change; run the documented index build with the licensed archive and intended public-export workflow to activate the briefing. Since v4 adds per-game chronological actions to a public asset, review the GRID data license and redistribution terms before deploying that export.
+The builder targets `public/grid-data/derived/draft-turn-index.json`; the checked-in local file is version 4 and remains valid for scouting. It has no winner field, so `GridDataService` fills that field from the already-loaded `games.csv` metadata when present. No index or private `.draft-lab` artifacts were regenerated for this pass. A v5 public export contains per-game action/outcome metadata; review GRID redistribution terms before publishing it.
 
 ### Matching evaluation options
 
@@ -101,7 +103,7 @@ No file or artifact is proven safe to delete by this audit. In particular, unmou
 
 ## Recommended improvements by risk/ROI
 
-1. **Done — schema parity and scouting chronology:** v4 emits validated per-game actions, with v3 compatibility for existing turn-index evidence.
+1. **Done — schema parity and scouting chronology:** v5 emits validated per-game actions and optional winner IDs, with v3/v4 compatibility for existing turn-index evidence.
 2. **Done — role ambiguity:** board and Coach label locked, definitely-open, and flex-dependent roles as assignment shares, not lane odds.
 3. **Done — support visibility:** Coach surfaces team mapping/profile availability, archive/pick/patch coverage, and turn-index coverage; missing data is not displayed as zero preference.
 4. **Done — shared parsing/normalization:** common primitives cover current CSV/name consumers with compatibility options and parser tests; remaining readers can migrate one at a time.

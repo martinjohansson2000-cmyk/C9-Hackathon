@@ -1,6 +1,7 @@
 import type { SelectedTeam, TeamSide } from '../types/Draft.ts';
 import type { GridGame, GridSeries } from '../types/MatchData.ts';
 import { getGridGameSides } from '../services/MatchDataPresentation.ts';
+import { formatPatchLabel } from '../core/patchMeta.ts';
 import type { TeamIdentity } from './TeamMark.tsx';
 
 export interface MatchHubCoachContext {
@@ -33,7 +34,7 @@ export function buildMatchHubCoachContext(
     series.event || series.stage,
     `${teams.blue.name} vs. ${teams.red.name}`,
     `GAME ${game.gameNumber}`,
-    game.patch ? `PATCH ${game.patch}` : 'PATCH UNRECORDED',
+    game.patch ? `PATCH ${formatPatchLabel(game.patch)}` : 'PATCH UNRECORDED',
   ].filter(Boolean).join(' · ');
 
   return { teams, gridTeamIds, lineups, label };

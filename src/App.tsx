@@ -4,7 +4,8 @@ import { getDraftPolicyRoleState } from './core/draftCore.ts';
 import { useDraftConsole } from './hooks/useDraftConsole.ts';
 import { ChampionPool } from './components/ChampionPool.tsx';
 import { CoachDrawer } from './components/CoachDrawer.tsx';
-import type { CoachSection } from './components/coachTabGuidance.ts';
+import { shouldAutoActivateLiveTab, type CoachSection } from './components/coachTabGuidance.ts';
+import { diffNewGameIds, fetchGameIdSnapshot, launchStatusLabel, summarizeRoleAudit, type LaunchDataStatus } from './services/liveDataRefresh.ts';
 import { DraftBoard } from './components/DraftBoard.tsx';
 import { MatchDataHub } from './components/MatchDataHub.tsx';
 import { TeamMark } from './components/TeamMark.tsx';
@@ -233,7 +234,23 @@ function App() {
   const [setupError, setSetupError] = useState<string | null>(null);
   const [workspace, setWorkspace] = useState<Workspace>('draft');
   const [coachOpen, setCoachOpen] = useState(false);
-  const [coachTab, setCoachTab] = useState<CoachTab>('live');
+  const [coachTab, setCoachTab] = useState<CoachTab>('opponent');
+  const [dataStatus, setDataStatus] = useState<LaunchDataStatus>('updating');
+  const [structuralWarningCount, setStructuralWarningCount] = useState(0);
+  const [missingExplicitCount, setMissingExplicitCount] = useState(0);
+  const [structuralDetail, setStructuralDetail] = useState<{ incomplete: number; thin: number; broken: number; extras: number } | null>(null);
+  const [newGamesCount, setNewGamesCount] = useState(0);
+  const [dismissedNewGamesCount, setDismissedNewGamesCount] = useState(0);
+  const sessionGameIdsRef = useRef<Set<string> | null>(null);
+  const draftWasActiveRef = useRef(false);
+  const draftIsActive = draft.activeGame?.status === 'drafting';
+
+  useEffect(() => {
+    if (shouldAutoActivateLiveTab(draftWasActiveRef.current, draftIsActive)) {
+      setCoachTab('live');
+    }
+    draftWasActiveRef.current = draftIsActive;
+  }, [draftIsActive]);
 
   useEffect(() => {
     let active = true;
@@ -252,12 +269,13 @@ function App() {
         setGridTeams(teams);
         setGridSeries([...gridDataService.getSeries()]);
         setGridGames([...gridDataService.getGames()]);
+        sessionGameIdsRef.current = new Set(gridDataService.getGames().map((game) => game.gameId));
         if (teams.length > 0) {
           try {
             const historicalInsights = await gridDataService.getDraftInsights(loaded);
             if (active) setInsights(historicalInsights);
           } catch {
-            if (active) setInsights(null);
+            if (active) { setInsights(null); setDataStatus('error'); }
           }
         }
       } catch {
@@ -266,6 +284,75 @@ function App() {
       if (active) setLoadStatus('ready');
     })();
     return () => { active = false; };
+  }, []);
+
+  // Launch-time ingestion runs after initial readiness (never blocking it):
+  // ask the dev/preview server to run the Node ingestion sweep + role audit
+  // (credentials stay server-side; unavailable in production builds, where
+  // we fall through to the served-data refresh), then reload insights fresh.
+  const launchIngestionStartedRef = useRef(false);
+  useEffect(() => {
+    if (!insights || champions.length === 0 || launchIngestionStartedRef.current) return;
+    launchIngestionStartedRef.current = true;
+    let active = true;
+    void (async () => {
+      setDataStatus('updating');
+      let serverAuditTotals: { incomplete?: number; genuineIncomplete?: number; extraNonStarterTeamGames?: number; thinGameCount?: number; bundlesUnparseable?: number; missingExplicitRoles?: number; missingExplicitRoleWarnings?: number } | null = null;
+      try {
+        const startResponse = await fetch('/api/grid/launch-ingestion', { method: 'POST' });
+        const startBody = await startResponse.json().catch(() => null) as { status?: string } | null;
+        if (startResponse.ok && startBody && typeof startBody.status === 'string') {
+          for (let attempt = 0; attempt < 40 && active; attempt += 1) {
+            await new Promise((resolve) => { setTimeout(resolve, 3000); });
+            const pollBody = await fetch('/api/grid/launch-ingestion')
+              .then((response) => response.json())
+              .catch(() => null) as { status?: string; audit?: { totals?: { incomplete?: number; genuineIncomplete?: number; extraNonStarterTeamGames?: number; thinGameCount?: number; bundlesUnparseable?: number; missingExplicitRoles?: number; missingExplicitRoleWarnings?: number } } } | null;
+            if (!pollBody || typeof pollBody.status !== 'string') break;
+            if (pollBody.audit?.totals) serverAuditTotals = pollBody.audit.totals;
+            if (pollBody.status !== 'running') break;
+          }
+        }
+      } catch { /* dev endpoint unavailable: served-data refresh below still runs */ }
+      if (!active) return;
+      try {
+        const refreshed = await gridDataService.refreshDraftInsights(champions);
+        if (!active) return;
+        setInsights(refreshed);
+        const audit = summarizeRoleAudit(refreshed);
+        setMissingExplicitCount(serverAuditTotals?.missingExplicitRoleWarnings ?? serverAuditTotals?.missingExplicitRoles ?? audit.missingRoleWarnings);
+        const incomplete = serverAuditTotals?.genuineIncomplete ?? serverAuditTotals?.incomplete ?? audit.incompleteTeams;
+        const broken = serverAuditTotals?.bundlesUnparseable ?? 0;
+        const thin = serverAuditTotals?.thinGameCount ?? 0;
+        setStructuralDetail({ incomplete, thin, broken, extras: serverAuditTotals?.extraNonStarterTeamGames ?? 0 });
+        const structuralWarnings = incomplete + broken;
+        setStructuralWarningCount(structuralWarnings);
+        setDataStatus(structuralWarnings > 0 ? 'audit-warnings' : 'done');
+      } catch {
+        if (active) setDataStatus('error');
+      }
+    })();
+    return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [insights === null]);
+
+  useEffect(() => {
+    let active = true;
+    const checkForNewGames = async () => {
+      const snapshot = sessionGameIdsRef.current;
+      if (!snapshot) return;
+      const latest = await fetchGameIdSnapshot();
+      if (!active || !latest) return;
+      const added = diffNewGameIds(snapshot, latest);
+      if (added.length > 0) setNewGamesCount(added.length);
+    };
+    const interval = window.setInterval(() => { void checkForNewGames(); }, 120_000);
+    const onVisible = () => { if (document.visibilityState === 'visible') void checkForNewGames(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, []);
 
   useEffect(() => {
@@ -400,8 +487,15 @@ function App() {
           <button type="button" className={workspace === 'draft' ? 'nav-button is-active' : 'nav-button'} onClick={() => setWorkspace('draft')}>Draft Room</button>
           <button type="button" className={workspace === 'hub' ? 'nav-button is-active' : 'nav-button'} onClick={() => { setCoachOpen(false); setWorkspace('hub'); }}>Match Data Hub</button>
         </nav>
-        <div className="header-meta mono"><span className="live-dot" />{draft.series ? `GAME ${draft.activeGameIndex + 1} · ${draft.draftState.phase.toUpperCase()}` : 'DRAFT CONSOLE'}</div>
+        <div className="header-meta mono"><span className="live-dot" />{draft.series ? `GAME ${draft.activeGameIndex + 1} · ${draft.draftState.phase.toUpperCase()}` : 'DRAFT CONSOLE'}<span className={`data-status data-status-${dataStatus}`} role="status" title={structuralDetail ? `Structural warnings: ${structuralDetail.incomplete} incomplete lineups · ${structuralDetail.thin} thin bundles (missing champion identity) · ${structuralDetail.broken} unparseable bundles · ${structuralDetail.extras} extra non-starter entities excluded · WARNING: ${missingExplicitCount.toLocaleString('en-US')} players with ROLE UNASSIGNED (missing explicit role data — unresolved data gap)` : undefined}>{launchStatusLabel(dataStatus, structuralWarningCount, missingExplicitCount)}</span></div>
       </header>
+      {newGamesCount > 0 && newGamesCount !== dismissedNewGamesCount && (
+        <div className="restart-banner" role="status">
+          <span>{newGamesCount} new game{newGamesCount === 1 ? '' : 's'} available — restart to load the fresh set cleanly.</span>
+          <button type="button" className="restart-banner-action" onClick={() => window.location.reload()}>RESTART NOW</button>
+          <button type="button" className="restart-banner-dismiss" aria-label="Dismiss new games alert" onClick={() => setDismissedNewGamesCount(newGamesCount)}>×</button>
+        </div>
+      )}
 
       <main className="app-main">
         {workspace === 'hub'

@@ -11,7 +11,13 @@ import type { DraftMacroGame } from './DraftTacticalAnalysis.ts';
 import { isDraftTurnHistoryIndex } from './DraftTurnHistory.ts';
 import { parseCsvLine } from '../core/csv.ts';
 import { normalizeEntityName } from '../core/entityNormalization.ts';
-import { createReplayBuilder, isGameReplayBundle, type GameReplayBundle } from '../domain/replay/ReplayBundle.ts';
+import { buildPatchMatchupMatrix, buildPatchMetaByChampion, isInternationalTournament } from '../core/patchMeta.ts';
+import type { PatchRolePick } from '../core/patchMeta.ts';
+import { normalizeDraftRole } from '../core/draftCore.ts';
+import { buildRosterIntelligence } from './rosterResolver.ts';
+import type { RosterScoutingRow } from './rosterResolver.ts';
+import { createReplayBuilder, type GameReplayBundle } from '../domain/replay/ReplayBundle.ts';
+import { loadReplayBundle } from '../data/replayLoader.ts';
 import type { ReplayBuilder } from '../domain/replay/ReplayBuilder.ts';
 import type { ReplayLogEvent } from '../domain/replay/ReplayBundle.ts';
 
@@ -44,6 +50,12 @@ export class GridDataService {
   private series: GridSeries[] = [];
   private games: GridGame[] = [];
   private championMap: Map<string, Champion> = new Map();
+  /** Verified Central Data player-profile roles by GRID player id (non-match provenance). */
+  private profileRolesByPlayerId: Map<string, string[]> = new Map();
+  /** Curated manual role overrides by GRID player id (below API profile in precedence). */
+  private manualRolesByPlayerId: Map<string, string[]> = new Map();
+  /** Game ids that arrived via the generated discovery index (hub-only; never scouting corpus). */
+  private discoveredGameIds: Set<string> = new Set();
   private loaded = false;
   private metadataPromise: Promise<void> | null = null;
   private rostersPromise: Promise<Map<string, GridDraftLineup>> | null = null;
@@ -107,6 +119,46 @@ export class GridDataService {
       this.teams = this.parseTeamsCsv('title,team_id,name,other_names,series_count,events,first_seen,last_seen');
     }
 
+    // Verified player-profile roles are optional served metadata: absent
+    // file simply leaves every profile-sourced lane ROLE UNASSIGNED.
+    try {
+      const rolesResp = await fetch(`${GRID_BASE_PATH}/meta/player-roles.csv`);
+      if (rolesResp.ok) this.parsePlayerRolesCsv(await rolesResp.text());
+    } catch { /* profile roles optional */ }
+
+    // Curated manual overrides are likewise optional; blank roles are
+    // ignored so a partially filled file works incrementally.
+    try {
+      const manualResp = await fetch(`${GRID_BASE_PATH}/meta/player-roles-manual.csv`);
+      if (manualResp.ok) this.parseManualRolesCsv(await manualResp.text());
+    } catch { /* manual roles optional */ }
+
+    // Generated discovery index (MSI/Worlds and other ingested series
+    // beyond the static starter corpus): hub-visible only. Discovered
+    // games are tracked so scouting aggregates keep using the served
+    // corpus exclusively.
+    try {
+      const discoveredSeriesResp = await fetch(`${GRID_BASE_PATH}/meta/discovered-series.csv`);
+      if (discoveredSeriesResp.ok) {
+        const knownSeriesIds = new Set(this.series.map((entry) => entry.seriesId));
+        for (const entry of this.parseSeriesCsv(await discoveredSeriesResp.text())) {
+          if (entry.seriesId && !knownSeriesIds.has(entry.seriesId)) this.series.push(entry);
+        }
+      }
+    } catch { /* discovered index optional */ }
+    try {
+      const discoveredGamesResp = await fetch(`${GRID_BASE_PATH}/meta/discovered-games.csv`);
+      if (discoveredGamesResp.ok) {
+        const knownGameIds = new Set(this.games.map((game) => game.gameId));
+        for (const game of this.parseGamesCsv(await discoveredGamesResp.text())) {
+          if (game.gameId && !knownGameIds.has(game.gameId)) {
+            this.games.push(game);
+            this.discoveredGameIds.add(game.gameId);
+          }
+        }
+      }
+    } catch { /* discovered index optional */ }
+
     this.loaded = true;
   }
 
@@ -130,6 +182,49 @@ export class GridDataService {
       });
     }
     return series;
+  }
+
+  private parsePlayerRolesCsv(text: string): void {
+    const lines = text.trim().split('\n');
+    if (lines.length < 2) return;
+    const headers = parseCsvLine(lines[0].replace(/^\uFEFF/, ''), { trimCells: true });
+    const playerIdIndex = headers.indexOf('player_id');
+    const rolesIndex = headers.indexOf('roles');
+    if (playerIdIndex < 0 || rolesIndex < 0) return;
+    for (const line of lines.slice(1)) {
+      if (!line) continue;
+      const values = this.splitCsvLine(line);
+      const playerId = values[playerIdIndex]?.trim();
+      if (!playerId) continue;
+      const roles = (values[rolesIndex] || '').split(';').map((name) => name.trim()).filter(Boolean);
+      if (roles.length > 0) this.profileRolesByPlayerId.set(playerId, roles);
+    }
+  }
+
+  /** Verified Central Data profile roles for one player (non-match provenance). */
+  getPlayerProfileRoles(playerId: string): string[] {
+    return [...(this.profileRolesByPlayerId.get(playerId) ?? [])];
+  }
+
+  private parseManualRolesCsv(text: string): void {
+    const lines = text.trim().split('\n');
+    if (lines.length < 2) return;
+    const headers = parseCsvLine(lines[0].replace(/^\uFEFF/, ''), { trimCells: true });
+    const playerIdIndex = headers.indexOf('playerId');
+    const roleIndex = headers.indexOf('role');
+    if (playerIdIndex < 0 || roleIndex < 0) return;
+    for (const line of lines.slice(1)) {
+      if (!line) continue;
+      const values = this.splitCsvLine(line);
+      const playerId = values[playerIdIndex]?.trim();
+      const role = values[roleIndex]?.trim();
+      if (playerId && role) this.manualRolesByPlayerId.set(playerId, [role]);
+    }
+  }
+
+  /** Curated manual override roles for one player (below API profile in precedence). */
+  getPlayerManualRoles(playerId: string): string[] {
+    return [...(this.manualRolesByPlayerId.get(playerId) ?? [])];
   }
 
   private parseGamesCsv(text: string): GridGame[] {
@@ -286,8 +381,21 @@ export class GridDataService {
   async getDraftInsights(champions: Champion[]): Promise<DraftInsights> {
     if (champions.length === 0) throw new Error('Champion metadata must load before GRID draft insights');
     await this.loadMetadata(champions);
+    // International series remain browsable/replayable in the Match Data Hub
+    // but are excluded from every scouting aggregate below (profiles,
+    // roster intelligence, patch cohort, matchup matrix, macro games).
+    // Verified player-profile roles and curated manual overrides are
+    // likewise kept OUT of these per-game aggregates: they label display
+    // rows with distinct provenance, never per-game lane evidence for
+    // scouting slices or roster intelligence.
+    const internationalSeriesIds = new Set(
+      this.series
+        .filter((entry) => isInternationalTournament(entry.event) || isInternationalTournament(entry.stage))
+        .map((entry) => entry.seriesId),
+    );
     if (!this.insightsPromise) {
       const championsByGame = new Map<string, Map<string, Set<number>>>();
+      const indexedRolePicks: PatchRolePick[] = [];
       this.insightsPromise = fetch(`${GRID_BASE_PATH}/meta/rosters.csv`)
         .then((response) => {
           if (!response.ok) throw new Error('Failed to load draft insight data');
@@ -303,7 +411,8 @@ export class GridDataService {
           const championPickCounts: Record<number, number> = {};
           const weightedChampionPickCounts: Record<number, number> = {};
           const patchChampionPickCounts = new Map<string, Record<number, number>>();
-          const rosterRows: { teamId: string; gameId: string; playerId: string; playerName: string; championId: number }[] = [];
+          const rosterRows: { teamId: string; gameId: string; playerId: string; playerName: string; championId: number; role: string }[] = [];
+          const rosterHistoryRows: RosterScoutingRow[] = [];
           const gameById = new Map(this.games.map((game) => [game.gameId, game]));
           const finishedGames = this.games
             .filter((game) => game.finished)
@@ -311,9 +420,14 @@ export class GridDataService {
           const datedFinishedGames = finishedGames
             .filter((game) => Number.isFinite(Date.parse(game.startedAt)))
             .sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
+          // Patch recency, cohort counts, and headline aggregates are
+          // regional-only: international games stay hub-browsable but must
+          // not move the current patch, patch game counts, or date range.
+          const regionalFinishedGames = finishedGames.filter((game) => !internationalSeriesIds.has(game.seriesId) && !this.discoveredGameIds.has(game.gameId));
+          const regionalDatedFinishedGames = datedFinishedGames.filter((game) => !internationalSeriesIds.has(game.seriesId) && !this.discoveredGameIds.has(game.gameId));
           const referenceTime = Date.now();
           const latestByPatch = new Map<string, number>();
-          for (const game of datedFinishedGames) {
+          for (const game of regionalDatedFinishedGames) {
             if (!game.patch) continue;
             latestByPatch.set(game.patch, Math.max(latestByPatch.get(game.patch) || 0, Date.parse(game.startedAt) || 0));
           }
@@ -321,7 +435,7 @@ export class GridDataService {
             .sort((a, b) => b[1] - a[1])
             .map(([patch]) => patch);
           const patchDistance = new Map(patchesByRecency.map((patch, index) => [patch, index]));
-          const gameWeights = new Map(finishedGames.map((game) => {
+          const gameWeights = new Map(regionalFinishedGames.map((game) => {
             const gameDate = Date.parse(game.startedAt);
             const ageWeight = Number.isFinite(gameDate) && referenceTime > 0
               ? Math.pow(0.5, Math.max(0, (referenceTime - gameDate) / 86_400_000) / AGE_HALF_LIFE_DAYS)
@@ -340,7 +454,11 @@ export class GridDataService {
               profiles[teamId] = {
                 matches: 0,
                 sideRecord: { blue: { games: 0, wins: 0 }, red: { games: 0, wins: 0 } },
+                weightedSideRecord: { blue: { games: 0, wins: 0 }, red: { games: 0, wins: 0 } },
                 championPicks: {},
+                championOutcomes: {},
+                recentChampionOutcomes: {},
+                championRoleGames: {},
                 playerChampionPicks: {},
                 weightedChampionPicks: {},
                 weightedPlayerChampionPicks: {},
@@ -349,11 +467,14 @@ export class GridDataService {
                 playerNames: {},
                 recentChampionPicks: {},
                 recentPlayerChampionPicks: {},
+                recentPlayerGameCounts: {},
               };
             }
             return profiles[teamId];
           };
 
+          const championOutcomeGamesSeen = new Set<string>();
+          const championRoleGamesSeen = new Set<string>();
           for (const line of lines.slice(1)) {
             if (!line) continue;
             const values = this.splitCsvLine(line);
@@ -362,12 +483,23 @@ export class GridDataService {
             const teamId = values[indexes.team_id];
             const gameId = values[indexes.game_id];
             const game = gameById.get(gameId);
-            const champion = this.championMap.get(values[indexes.character_id]);
-            if (!teamId || !gameId || !game?.finished || !champion) continue;
-
-            const profile = ensureProfile(teamId);
             const playerId = values[indexes.player_id];
             const playerName = values[indexes.player_name];
+            const role = indexes.role === undefined ? '' : values[indexes.role] || '';
+            const champion = this.championMap.get(values[indexes.character_id]);
+            if (!teamId || !gameId || !game?.finished || !playerId) continue;
+            if (internationalSeriesIds.has(game.seriesId)) continue;
+            rosterHistoryRows.push({
+              teamId,
+              gameId,
+              playerId,
+              ...(playerName ? { playerName } : {}),
+              ...(champion ? { championId: champion.id } : {}),
+              role,
+            });
+            if (!champion) continue;
+
+            const profile = ensureProfile(teamId);
             const weight = gameWeights.get(gameId) || 0;
             profile.championPicks[champion.id] = (profile.championPicks[champion.id] || 0) + 1;
             const playerCounts = profile.playerChampionPicks[playerId] || {};
@@ -394,13 +526,41 @@ export class GridDataService {
             const teamGames = teamGameIds.get(teamId) || new Set<string>();
             teamGames.add(gameId);
             teamGameIds.set(teamId, teamGames);
-            rosterRows.push({ teamId, gameId, playerId, playerName, championId: champion.id });
+            rosterRows.push({ teamId, gameId, playerId, playerName, championId: champion.id, role });
+            const resolvedRole = normalizeDraftRole(role);
+            if (resolvedRole) {
+              const roleKey = `${teamId}:${gameId}:${champion.id}:${resolvedRole}`;
+              if (!championRoleGamesSeen.has(roleKey)) {
+                championRoleGamesSeen.add(roleKey);
+                const roles = profile.championRoleGames![champion.id] || {};
+                roles[resolvedRole] = (roles[resolvedRole] || 0) + 1;
+                profile.championRoleGames![champion.id] = roles;
+              }
+            }
+            if (game.winnerTeamId) {
+              const outcomeKey = `${teamId}:${gameId}:${champion.id}`;
+              if (!championOutcomeGamesSeen.has(outcomeKey)) {
+                championOutcomeGamesSeen.add(outcomeKey);
+                const outcomes = profile.championOutcomes![champion.id] || { games: 0, wins: 0, weightedGames: 0, weightedWins: 0 };
+                outcomes.games += 1;
+                outcomes.wins += Number(game.winnerTeamId === teamId);
+                outcomes.weightedGames += weight;
+                outcomes.weightedWins += game.winnerTeamId === teamId ? weight : 0;
+                profile.championOutcomes![champion.id] = outcomes;
+              }
+            }
             const gameTeams = championsByGame.get(gameId) || new Map<string, Set<number>>();
             const teamPicks = gameTeams.get(teamId) || new Set<number>();
             teamPicks.add(champion.id);
             gameTeams.set(teamId, teamPicks);
             championsByGame.set(gameId, gameTeams);
           }
+
+          const rosterIntelligence = buildRosterIntelligence(
+            rosterHistoryRows,
+            regionalFinishedGames,
+            gameWeights,
+          );
 
           const recentGameIds = new Map<string, Set<string>>();
           for (const [teamId, games] of teamGameIds) {
@@ -417,6 +577,8 @@ export class GridDataService {
             profile.latestPlayedAt = latestGame?.startedAt;
           }
 
+          const recentPlayerGameIds = new Map<string, Map<string, Set<string>>>();
+          const recentChampionOutcomeGamesSeen = new Set<string>();
           for (const row of rosterRows) {
             if (!recentGameIds.get(row.teamId)?.has(row.gameId)) continue;
             const profile = profiles[row.teamId];
@@ -424,30 +586,57 @@ export class GridDataService {
             const playerCounts = profile.recentPlayerChampionPicks![row.playerId] || {};
             playerCounts[row.championId] = (playerCounts[row.championId] || 0) + 1;
             profile.recentPlayerChampionPicks![row.playerId] = playerCounts;
+            const playerGames = recentPlayerGameIds.get(row.teamId) ?? new Map<string, Set<string>>();
+            const gameIdsForPlayer = playerGames.get(row.playerId) ?? new Set<string>();
+            gameIdsForPlayer.add(row.gameId);
+            playerGames.set(row.playerId, gameIdsForPlayer);
+            recentPlayerGameIds.set(row.teamId, playerGames);
+            const game = gameById.get(row.gameId);
+            if (game?.winnerTeamId) {
+              const outcomeKey = `${row.teamId}:${row.gameId}:${row.championId}`;
+              if (!recentChampionOutcomeGamesSeen.has(outcomeKey)) {
+                recentChampionOutcomeGamesSeen.add(outcomeKey);
+                const outcomes = profile.recentChampionOutcomes![row.championId] || { games: 0, wins: 0 };
+                outcomes.games += 1;
+                outcomes.wins += Number(game.winnerTeamId === row.teamId);
+                profile.recentChampionOutcomes![row.championId] = outcomes;
+              }
+            }
+          }
+          for (const [teamId, players] of recentPlayerGameIds) {
+            profiles[teamId].recentPlayerGameCounts = Object.fromEntries([...players].map(([playerId, gameIds]) => [playerId, gameIds.size]));
           }
 
           const gamesByPatch = new Map<string, Set<string>>();
-          for (const game of finishedGames) {
+          for (const game of regionalFinishedGames) {
             if (!game.patch) continue;
             const patchGames = gamesByPatch.get(game.patch) || new Set<string>();
             patchGames.add(game.gameId);
             gamesByPatch.set(game.patch, patchGames);
           }
-          const currentPatch = datedFinishedGames[datedFinishedGames.length - 1]?.patch;
+          const currentPatch = regionalDatedFinishedGames[regionalDatedFinishedGames.length - 1]?.patch;
           const currentPatchPickCounts = currentPatch ? patchChampionPickCounts.get(currentPatch) || {} : {};
 
           for (const game of this.games) {
-            if (!game.finished) continue;
+            if (!game.finished || internationalSeriesIds.has(game.seriesId) || this.discoveredGameIds.has(game.gameId)) continue;
             for (const [teamId, side] of [[game.team1Id, game.team1Side], [game.team2Id, game.team2Side]] as const) {
               const profile = ensureProfile(teamId);
               const record = profile.sideRecord[side];
               record.games += 1;
               if (game.winnerTeamId === teamId) record.wins += 1;
+              const weightedRecord = profile.weightedSideRecord![side];
+              const lineupWeight = rosterIntelligence.teams[teamId]?.gameContinuity
+                .find((entry) => entry.gameId === game.gameId)?.weight ?? 1;
+              const gameWeight = (gameWeights.get(game.gameId) || 0) * lineupWeight;
+              weightedRecord.games += gameWeight;
+              if (game.winnerTeamId === teamId) weightedRecord.wins += gameWeight;
             }
           }
 
+          indexedRolePicks.push(...rosterRows.map(({ gameId, teamId, championId, role }) => ({ gameId, teamId, championId, role })));
+
           return {
-            games: Math.max(gameIds.size, finishedGames.length),
+            games: Math.max(gameIds.size, regionalFinishedGames.length),
             observations,
             weightedObservations,
             currentPatch,
@@ -460,16 +649,17 @@ export class GridDataService {
                 playerId,
                 playerName,
               })),
-              finishedGames.map((game) => ({ ...game, weight: gameWeights.get(game.gameId) || 0 })),
+              regionalFinishedGames.map((game) => ({ ...game, weight: gameWeights.get(game.gameId) || 0 })),
               champions,
             ),
             currentPatchObservations: Object.values(currentPatchPickCounts).reduce((total, count) => total + count, 0),
-            dateRange: datedFinishedGames.length > 0
-              ? { first: datedFinishedGames[0].startedAt, last: datedFinishedGames[datedFinishedGames.length - 1].startedAt }
+            dateRange: regionalDatedFinishedGames.length > 0
+              ? { first: regionalDatedFinishedGames[0].startedAt, last: regionalDatedFinishedGames[regionalDatedFinishedGames.length - 1].startedAt }
               : undefined,
             patchGames: Object.fromEntries([...gamesByPatch].map(([patch, patchGames]) => [patch, patchGames.size])),
             championPickCounts,
             weightedChampionPickCounts,
+            rosterIntelligence,
             teams: profiles,
           };
         })
@@ -480,24 +670,59 @@ export class GridDataService {
             const index = await response.json();
             if (!isDraftTurnHistoryIndex(index)) return insights;
             const gameMetadataById = new Map(this.games.map((game) => [game.gameId, game]));
+            const scoutingGames = (index.scoutingGames ?? []).map((game) => {
+              const metadata = gameMetadataById.get(game.gameId);
+              return {
+                ...game,
+                ...(game.patch || metadata?.patch ? { patch: game.patch || metadata?.patch } : {}),
+                ...(game.startedAt || metadata?.startedAt ? { startedAt: game.startedAt || metadata?.startedAt } : {}),
+                ...(game.winnerTeamId || metadata?.winnerTeamId ? { winnerTeamId: game.winnerTeamId || metadata?.winnerTeamId } : {}),
+              };
+            });
+            const regionalScoutingGames = scoutingGames.filter((game) => !internationalSeriesIds.has(game.seriesId));
             const macroGames: DraftMacroGame[] = index.objectiveGames
               .filter((game: Partial<DraftMacroGame>) => game && typeof game.gameId === 'string'
-                && typeof game.winnerTeamId === 'string' && Array.isArray(game.objectives))
+                && typeof game.winnerTeamId === 'string' && Array.isArray(game.objectives)
+                && !internationalSeriesIds.has(gameMetadataById.get(game.gameId)?.seriesId ?? '')
+                && !internationalSeriesIds.has(String(game.seriesId ?? '')))
               .map((game: DraftMacroGame) => {
                 const metadata = gameMetadataById.get(game.gameId);
+                const teamWeights = Object.fromEntries([...new Set([game.team1Id, game.team2Id])].flatMap((teamId) => {
+                  const weight = insights.rosterIntelligence?.teams[teamId]?.gameContinuity
+                    .find((entry) => entry.gameId === game.gameId)?.weight;
+                  return weight === undefined || weight === null ? [] : [[teamId, weight]];
+                }));
                 return {
                   ...game,
                   seriesId: metadata?.seriesId,
                   gameNumber: metadata?.gameNumber,
                   startedAt: metadata?.startedAt,
                   patch: metadata?.patch || game.patch,
+                  ...(Object.keys(teamWeights).length ? { teamWeights } : {}),
                   teamChampionIds: Object.fromEntries(
                     [...(championsByGame.get(game.gameId) || new Map())]
                       .map(([teamId, picks]) => [teamId, [...picks]]),
                   ),
                 };
               });
-            return { ...insights, draftTurnIndex: index, macroGames };
+            const indexedGameIds = new Set(regionalScoutingGames.map((game) => game.gameId));
+            const rolePicks = indexedRolePicks.filter((row) => indexedGameIds.has(row.gameId) && row.role.length > 0);
+            const seriesEventById = new Map(this.series.map((entry) => [entry.seriesId, entry.event]));
+            const indexedLeagues = [...new Set(regionalScoutingGames.flatMap((game) => {
+              const eventName = seriesEventById.get(game.seriesId) || '';
+              const match = eventName.match(/(?:^|[^a-z0-9])(LCK|LEC|LPL|LCS|LTA)(?:$|[^a-z0-9])/i);
+              return match ? [match[1].toUpperCase()] : [];
+            }))];
+            return {
+              ...insights,
+              draftTurnIndex: index.scoutingGames ? { ...index, scoutingGames: regionalScoutingGames } : index,
+              macroGames,
+              patchMetaByChampion: buildPatchMetaByChampion(regionalScoutingGames, index.patchesByRecency, {
+                activePatch: index.latestPatch || insights.currentPatch,
+                leagues: indexedLeagues,
+              }),
+              matchupMatrix: buildPatchMatchupMatrix(regionalScoutingGames, rolePicks),
+            };
           } catch {
             return insights;
           }
@@ -508,6 +733,13 @@ export class GridDataService {
         });
     }
     return this.insightsPromise;
+  }
+
+  /** Drops cached insights/lineup promises and reloads from the served data. */
+  async refreshDraftInsights(champions: Champion[]): Promise<DraftInsights> {
+    this.insightsPromise = null;
+    this.lineupPromise = null;
+    return this.getDraftInsights(champions);
   }
 
   private splitCsvLine(line: string): string[] {
@@ -542,8 +774,18 @@ export class GridDataService {
           if (!response.ok) throw new Error('Failed to load rosters data');
           return response.text();
         })
-        .then((text) => {
-          const lines = text.split(/\r?\n/);
+        .then(async (text) => {
+          // Discovered rosters (hub-only index) merge into the same draft
+          // map; scouting insights keep reading the served rosters.csv.
+          let discoveredText = '';
+          try {
+            const discoveredResp = await fetch(`${GRID_BASE_PATH}/meta/discovered-rosters.csv`);
+            if (discoveredResp.ok) discoveredText = await discoveredResp.text();
+          } catch { /* discovered rosters optional */ }
+          const combinedText = discoveredText
+            ? `${text}\n${discoveredText.split(/\r?\n/).slice(1).join('\n')}`
+            : text;
+          const lines = combinedText.split(/\r?\n/);
           const headers = this.splitCsvLine(lines[0] || '');
           const indexes = Object.fromEntries(headers.map((header, index) => [header, index]));
           const drafts = new Map<string, GridDraftLineup>();
@@ -552,6 +794,9 @@ export class GridDataService {
             if (!line) continue;
             const values = this.splitCsvLine(line);
             if (values[indexes.title] !== 'lol') continue;
+            // Explicit non-participants are not lineup picks, mirroring the
+            // insights pass; absent status column keeps every row eligible.
+            if (indexes.participation_status !== undefined && values[indexes.participation_status] === 'inactive') continue;
             const seriesId = values[indexes.series_id];
             const gameNumber = Number(values[indexes.game_number]);
             const champion = this.getChampionByGridId(values[indexes.character_id]);
@@ -571,7 +816,11 @@ export class GridDataService {
                 playerName: values[indexes.player_name] || '',
                 role: indexes.role === undefined ? '' : values[indexes.role] || '',
               };
-              draft[side].push(pick);
+              // Served and discovered roster rows can describe the same
+              // pick (e.g. Road-to-MSI series in both): keep one copy.
+              if (!draft[side].some((existing) => existing.playerId === pick.playerId && existing.championId === pick.championId)) {
+                draft[side].push(pick);
+              }
             }
           }
           return drafts;
@@ -584,30 +833,40 @@ export class GridDataService {
 
     const drafts = await this.rostersPromise;
     const draft = drafts.get(`${seriesId}:${gameNumber}`);
-    return draft ? { blue: draft.blue.map((pick) => ({ ...pick })), red: draft.red.map((pick) => ({ ...pick })) } : { blue: [], red: [] };
+    // Verified profile roles and curated manual overrides ride along as
+    // their own provenance fields; the per-game `role` stays exactly
+    // what the roster record carried.
+    const withProfileRoles = (pick: GridDraftRosterPick): GridDraftRosterPick => {
+      const profileRoles = this.profileRolesByPlayerId.get(pick.playerId);
+      const manualRoles = this.manualRolesByPlayerId.get(pick.playerId);
+      return {
+        ...pick,
+        ...(profileRoles?.length ? { profileRoles: [...profileRoles] } : {}),
+        ...(manualRoles?.length ? { manualRoles: [...manualRoles] } : {}),
+      };
+    };
+    return draft ? { blue: draft.blue.map(withProfileRoles), red: draft.red.map(withProfileRoles) } : { blue: [], red: [] };
   }
 
-  async getReplayData(seriesId: string, gameId: string): Promise<{ replay: ReplayBuilder; events: ReplayLogEvent[]; source?: GameReplayBundle['source']; matchV5Timeline?: GameReplayBundle['matchV5Timeline'] } | null> {
+  async getReplayData(seriesId: string, gameId: string): Promise<{ replay: ReplayBuilder; events: ReplayLogEvent[]; source?: GameReplayBundle['source']; sources?: GameReplayBundle['sources']; matchV5Timeline?: GameReplayBundle['matchV5Timeline']; gameMetadata?: GameReplayBundle['gameMetadata'] } | null> {
     const cacheKey = `${seriesId}:${gameId}`;
     const cached = this.replayPromises.get(cacheKey);
     if (cached) return cached;
 
-    const request = fetch(`${GRID_BASE_PATH}/replays/${encodeURIComponent(gameId)}.json`)
-      .then(async (response) => {
-        if (response.status === 404) {
+    const request = loadReplayBundle({ seriesId, gameId, basePath: GRID_BASE_PATH })
+      .then((result) => {
+        if (result.status !== 'ready') {
           this.replayPromises.delete(cacheKey);
           return null;
         }
-        if (!response.ok) throw new Error('Failed to load the GRID replay bundle');
-        const bundle: unknown = await response.json();
-        if (!isGameReplayBundle(bundle) || bundle.seriesId !== seriesId || bundle.gameId !== gameId) {
-          throw new Error('The GRID replay bundle does not match the selected game or schema');
-        }
+        const bundle = result.bundle;
         return {
           replay: createReplayBuilder(bundle),
           events: bundle.events,
           ...(bundle.source ? { source: bundle.source } : {}),
+          ...(bundle.sources ? { sources: bundle.sources } : {}),
           ...(bundle.matchV5Timeline ? { matchV5Timeline: bundle.matchV5Timeline } : {}),
+          ...(bundle.gameMetadata ? { gameMetadata: bundle.gameMetadata } : {}),
         };
       })
       .catch((error) => {

@@ -33,6 +33,9 @@ export const GridRosterRowSchema = z.strictObject({
   character_name: z.string().trim().min(1).max(128),
   title: z.string().optional(),
   participation_status: z.string().optional(),
+  // Present only if the served roster export grows an explicit role
+  // column; forwarded verbatim as roster-recorded provenance.
+  role: z.string().trim().max(32).optional(),
 });
 
 export function parseGridRosterRow(record: unknown) {
@@ -46,6 +49,7 @@ export function parseGridRosterRow(record: unknown) {
     character_name: row.character_name,
     title: row.title,
     participation_status: row.participation_status,
+    role: row.role,
   });
 }
 
