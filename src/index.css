@@ -29,7 +29,7 @@
     background-color: var(--color-void);
     color: var(--color-text-hi);
     font-family: var(--font-sans);
-    font-size: 15px;
+    font-size: var(--type-body);
     -webkit-font-smoothing: antialiased;
   }
 }
@@ -40,13 +40,13 @@
 }
 
 small {
-  font-size: 11px;
+  font-size: var(--type-label);
   font-weight: 500;
 }
 
 input {
   color: var(--text);
-  font-size: 15px;
+  font-size: var(--type-body);
 }
 
 
@@ -76,14 +76,14 @@ a:hover {
 }
 
 body {
-  font-size: 15px;
+  font-size: var(--type-body);
   overflow-x: hidden;
 }
 
-.text-xs { font-size: 14px !important; line-height: 1.5 !important; }
-.text-sm { font-size: 15px !important; line-height: 1.5 !important; }
+.text-xs { font-size: var(--type-helper) !important; line-height: 1.5 !important; }
+.text-sm { font-size: var(--type-body) !important; line-height: 1.5 !important; }
 .text-\[9px\], .text-\[10px\], .text-\[11px\], .text-\[12px\] {
-  font-size: 13px !important;
+  font-size: var(--type-helper) !important;
   line-height: 1.4 !important;
 }
 .font-mono, .text-xs, .text-sm, .uppercase, label {
@@ -103,20 +103,18 @@ body {
 .coach-overlay {
   position: fixed;
   z-index: 200;
-  inset: 56px 0 0;
+  inset: var(--coach-header-offset, 56px) 0 0;
   top: var(--coach-header-offset, 56px);
   background: rgba(0, 0, 0, 0.65);
   backdrop-filter: blur(8px);
 }
 .coach-drawer {
-  position: fixed;
+  position: absolute;
   z-index: 201;
-  inset: 56px 0 0;
-  top: var(--coach-header-offset, 56px);
+  inset: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border-top: 1px solid var(--border);
   background: var(--bg);
 }
 .coach-close-tab {
@@ -149,17 +147,95 @@ body {
 .coach-content .review-table th,
 .coach-content .review-table td,
 .coach-content .ban-boundary small {
-  font-size: 13px;
+  font-size: var(--type-helper);
 }
 .coach-title .eyebrow,
 .coach-title strong,
 .coach-tab,
 .side-switch {
-  font-size: 13px;
+  font-size: var(--type-helper);
 }
 .draft-slot > img.draft-pick-artwork {
   object-position: center 20%;
 }
+
+/* Keep the same semantic hierarchy across setup, coaching, match data, and review. */
+.setup-heading h1 { font-size: var(--type-display); }
+.hub-heading h1, .coach-page > h1, .coach-page > header h1 { font-size: var(--type-page-title); }
+.coach-content p, .hub-page p, .replay-data-footnote { font-size: var(--type-body); line-height: 1.55; }
+.coach-content .eyebrow, .coach-content .section-label, .coach-content .recommendation-rank,
+.coach-content .recommendation-score small, .coach-content .recommendation-role,
+.coach-content .recommendation-meta, .coach-content .review-table th,
+.coach-content .patch-overview-section-heading, .coach-content .draft-approach-card > header,
+.coach-content .draft-approach-card h3, .coach-content .scouting-filter,
+.coach-content .scouting-sample-badge strong, .coach-content .scouting-sample-badge small {
+  font-size: var(--type-label);
+}
+.app-main table th, .coach-content table th { font-size: var(--type-table-header); }
+.app-main table td, .coach-content table td { font-size: var(--type-table-cell); }
+.coach-content .patch-overview-projection-note,
+.coach-content .patch-overview-follow-note,
+.coach-content .patch-overview-outcome-note,
+.coach-content .patch-overview-no-balance,
+.coach-content .patch-overview-fallback,
+.coach-content .patch-overview-mover-detail > p,
+.coach-content .patch-overview-mover-detail-note,
+.coach-content .patch-overview-mover-no-cause { font-size: var(--type-helper); line-height: 1.5; }
+.coach-content .patch-overview-badge,
+.coach-content .patch-overview-badge b,
+.coach-content .patch-overview-role-badges b,
+.coach-content .patch-overview-row-balance,
+.coach-content .patch-overview-selected,
+.coach-content .patch-overview-fallback strong,
+.coach-content .draft-approach-confidence,
+.coach-content .scouting-sample-badge,
+.coach-content .review-status,
+.coach-content .hub-side-badge,
+.data-status, .patch-catalog-status {
+  font-size: var(--type-badge);
+  white-space: nowrap;
+}
+.coach-content .patch-overview-projection-values .type-metric { flex: 0 0 auto; }
+.coach-content .patch-overview-projection-table { min-width: 660px; }
+.coach-content .patch-overview-projection-table th:nth-child(2),
+.coach-content .patch-overview-projection-table td:nth-child(2) { min-width: 430px; }
+.coach-content .patch-overview-projection-values { justify-content: flex-start; gap: 18px; }
+.coach-content .patch-overview-projection-values strong { flex: 0 0 auto; font-size: var(--type-metric); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.coach-content .patch-overview-projection-metric-heading { gap: 18px; }
+.coach-content .patch-overview-projection-track { min-width: 100%; }
+.coach-content .patch-overview-role-filter .scouting-filter { min-height: 32px; font-size: var(--type-badge); white-space: nowrap; }
+.coach-content .patch-overview-mover-detail { white-space: normal; }
+.coach-content .patch-overview-mover-detail-heading { flex-wrap: wrap; align-items: flex-start; font-size: var(--type-label); }
+.coach-content .patch-overview-mover-detail-heading > span { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.coach-content .patch-overview-mover-detail > ul > li small { overflow: visible; font-size: var(--type-helper); line-height: 1.45; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
+.coach-content .patch-overview-mover-detail > ul > li b { font-size: var(--type-badge); white-space: normal; }
+.coach-content .patch-overview-mover-detail-note { display: block; overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+.coach-content .patch-overview-mover-detail > ul > li > strong { flex: 0 0 auto; font-size: var(--type-badge); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.coach-content .patch-overview-projection-detail-row td { white-space: normal; }
+.mono, .font-mono, .coach-content table td, .replay-player-stats, .replay-score-center > strong { font-variant-numeric: tabular-nums; }
+.app-main p, .coach-content p, .hub-page p { font-size: var(--type-body); line-height: 1.55; }
+.app-main .eyebrow, .app-main .section-label, .hub-page .eyebrow { font-size: var(--type-label); }
+.app-main table th, .app-main table td { font-variant-numeric: tabular-nums; }
+.app-header .brand { font-size: var(--type-label); }
+.app-header .nav-button, .coach-tab, .side-switch { font-size: var(--type-control); }
+.header-meta, .toolbar-meta { font-size: var(--type-badge); }
+.setup-options .control-group > label, .setup-options .control-label { font-size: var(--type-label); }
+.setup-options select, .setup-options .segment, .app-main .quiet-button, .app-main .phase-badge { font-size: var(--type-control); }
+.app-main h2 { font-size: var(--type-section-title); line-height: 1.3; }
+.app-main h3 { font-size: var(--type-card-title); line-height: 1.35; }
+.recommendation-art-copy h2 { font-size: var(--type-page-title); }
+.recommendation-heading h2 { font-size: var(--type-card-title); }
+.app-main .data-caveat, .app-main .empty-note, .app-main .scouting-card-footnote { font-size: var(--type-helper) !important; line-height: 1.5; }
+.type-page-title { font-size: var(--type-page-title) !important; }
+.type-section-title { font-size: var(--type-section-title) !important; }
+.type-card-title { font-size: var(--type-card-title) !important; }
+.type-body { font-size: var(--type-body) !important; line-height: 1.55; }
+.type-helper { font-size: var(--type-helper) !important; line-height: 1.5; }
+.type-control { font-size: var(--type-control) !important; }
+.type-label, .type-table-header { font-size: var(--type-table-header) !important; line-height: 1.35; }
+.type-table-cell { font-size: var(--type-table-cell) !important; }
+.type-badge { font-size: var(--type-badge) !important; line-height: 1.35; white-space: nowrap; }
+.type-metric { font-size: var(--type-metric) !important; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 @media (max-width: 700px) {
   .coach-content { padding: 16px 11px 26px; }

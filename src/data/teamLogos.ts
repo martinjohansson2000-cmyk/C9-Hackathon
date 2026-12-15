@@ -60,4 +60,6 @@ export const TEAM_LOGOS: Readonly<Record<string, string>> = {
   T1: 'https://static.lolesports.com/teams/1726801573959_539px-T1_2019_full_allmode.png',
   Dignitas: 'https://static.lolesports.com/teams/DIG-FullonDark.png',
   'Vivo Keyd Stars': 'https://static.lolesports.com/teams/1670542079678_vks.png',
+  'Cloud9 Kia': 'https://static.lolesports.com/teams/1736924120254_C9Kia_IconBlue_Transparent_2000x2000.png',
+  Cloud9: 'https://static.lolesports.com/teams/1736924120254_C9Kia_IconBlue_Transparent_2000x2000.png',
 };

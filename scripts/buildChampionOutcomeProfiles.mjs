@@ -181,7 +181,7 @@ async function buildChampionOutcomeProfiles() {
       unmappedChampionAssignments: quality.unmappedChampionAssignments,
       replayClockAnomalyGames: archive.clockAnomalyGames,
       inventoryCompleteness: 'partial',
-      omittedReplayObjectiveMetrics: ['Rift Herald', 'Void Grubs', 'Atakhan'],
+      omittedReplayObjectiveMetrics: [],
     },
     profiles,
   }, null, 2)}\n`);

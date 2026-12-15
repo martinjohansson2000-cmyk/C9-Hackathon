@@ -225,3 +225,14 @@
 @media (prefers-reduced-motion: reduce) {
   .replay-control-buttons > button, .replay-milestones button, .replay-player-card { transition: none; }
 }
+
+/* Replay typography uses the shared app scale while retaining compact HUD labels. */
+.match-replay .replay-heading h2, .match-replay .replay-viz-heading h2 { font-size: var(--type-section-title); }
+.match-replay .replay-panel h3, .match-replay .replay-team-column > header > strong { font-size: var(--type-card-title); }
+.match-replay p, .match-replay .replay-alert, .match-replay .replay-feed-note, .match-replay .replay-event-row > span,
+.match-replay .replay-analysis-row > span { font-size: var(--type-body); line-height: 1.5; }
+.match-replay .replay-status, .match-replay .replay-unrecorded-tag,
+.match-replay .replay-control-buttons > button, .match-replay .replay-milestones button,
+.match-replay .replay-speed-select, .match-replay .replay-event-panel select { font-size: var(--type-badge); white-space: nowrap; }
+.match-replay .replay-score-center > strong, .match-replay .replay-player-stats,
+.match-replay .replay-checkpoint-grid article > b { font-variant-numeric: tabular-nums; }

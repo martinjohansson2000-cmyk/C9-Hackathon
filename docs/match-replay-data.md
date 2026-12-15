@@ -51,7 +51,7 @@ Coordinates are clamped to Summoner's Rift bounds (`x: 0..14870`, `y: 0..14980`)
 
 - GRID player snapshots expose K/D/A, level, net worth, total money earned, and CS/jungle minions only when present. Missing values render as `—`.
 - Inventory remains partial. An absent item in an observation does not mean the player did not own it. Item icons are resolved by normalized Data Dragon names and explicit aliases; unmapped or unavailable icons retain a readable item-name fallback, quantity badge, and stash state.
-- Structures and objective markers appear only when their corresponding GRID state or indexed event is recorded. Current snapshot data does not supply continuous player coordinates, game telemetry is not a causal explanation of draft quality, and no UI claim is made about unseen coach intent.
+- Structures and objective markers appear only when their corresponding GRID state or indexed event is recorded. Replay cumulative objective counters cover dragons (including drake variants), elder dragons, Baron, Rift Herald, Void Grubs, and Atakhan from observed team objective records; when a snapshot has no observed team objectives the strip reads “Not recorded” rather than zero. Current snapshot data does not supply continuous player coordinates, game telemetry is not a causal explanation of draft quality, and no UI claim is made about unseen coach intent.
 
 ## Generate a linked local bundle
 

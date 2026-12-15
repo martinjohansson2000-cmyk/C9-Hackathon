@@ -19,7 +19,8 @@ function initials(name: string) {
 
 export function TeamMark({ team, compact = false }: { team: TeamIdentity; compact?: boolean }) {
   const [failed, setFailed] = useState(false);
-  const logo = TEAM_LOGOS[team.name];
+  const logo = TEAM_LOGOS[team.name]
+    ?? team.aliases?.map((alias) => TEAM_LOGOS[alias]).find((entry) => entry !== undefined);
 
   return (
     <span className={`team-mark${compact ? ' team-mark-compact' : ''}`} aria-hidden="true">

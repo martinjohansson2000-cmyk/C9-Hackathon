@@ -475,10 +475,13 @@ export function ReplayStage({ game, teams, lineup, championById, replayData, rep
           <div className="replay-score-team replay-score-red"><span>RED SIDE</span><strong>{teams.red.name}</strong><small>NW {formatNetWorth(redSnapshot?.netWorth)}</small></div>
         </div>
         <div className="replay-objective-strip">
-          <span>DRAGONS <b>{blueSnapshot?.objectivesObserved && redSnapshot?.objectivesObserved ? `${blueSnapshot.objectives.dragons} — ${redSnapshot.objectives.dragons}` : 'Not recorded'}</b></span>
-          <span>BARONS <b>{blueSnapshot?.objectivesObserved && redSnapshot?.objectivesObserved ? `${blueSnapshot.objectives.barons} — ${redSnapshot.objectives.barons}` : 'Not recorded'}</b></span>
+          <span>DRAGONS <b>{blueSnapshot?.objectivesObserved && redSnapshot?.objectivesObserved ? `${blueSnapshot.objectives.dragons ?? 0} — ${redSnapshot.objectives.dragons ?? 0}` : 'Not recorded'}</b></span>
+          <span>BARONS <b>{blueSnapshot?.objectivesObserved && redSnapshot?.objectivesObserved ? `${blueSnapshot.objectives.barons ?? 0} — ${redSnapshot.objectives.barons ?? 0}` : 'Not recorded'}</b></span>
+          <span>HERALDS <b>{blueSnapshot?.objectivesObserved && redSnapshot?.objectivesObserved ? `${blueSnapshot.objectives.heralds ?? 0} — ${redSnapshot.objectives.heralds ?? 0}` : 'Not recorded'}</b></span>
+          <span>VOID GRUBS <b>{blueSnapshot?.objectivesObserved && redSnapshot?.objectivesObserved ? `${blueSnapshot.objectives.voidGrubs ?? 0} — ${redSnapshot.objectives.voidGrubs ?? 0}` : 'Not recorded'}</b></span>
+          <span>ATAKHAN <b>{blueSnapshot?.objectivesObserved && redSnapshot?.objectivesObserved ? `${blueSnapshot.objectives.atakhans ?? 0} — ${redSnapshot.objectives.atakhans ?? 0}` : 'Not recorded'}</b></span>
           <span>TOWERS <b>{blueSnapshot?.towersObserved && redSnapshot?.towersObserved ? `${blueSnapshot.towers} — ${redSnapshot.towers}` : 'Not recorded'}</b></span>
-          <small>Herald is not included in ReplayBuilder’s cumulative objective counters; indexed events may list it separately.</small>
+          <small>Cumulative counters include dragons, elders, Barons, Herald, Void Grubs, and Atakhan when team objectives are observed; otherwise they remain unrecorded rather than zero.</small>
         </div>
         <div className="replay-controls">
           <div className="replay-control-buttons">
@@ -548,7 +551,7 @@ export function ReplayStage({ game, teams, lineup, championById, replayData, rep
             {timelineEvents.length
               ? <div className="replay-objective-track" style={{ '--objective-duration': `${Math.max(1, durationForChart)}s` } as CSSProperties}>{timelineEvents.map((event) => <button type="button" key={event.id} style={{ left: `${Math.min(100, event.gameSeconds / Math.max(1, durationForChart) * 100)}%` }} title={`${formatReplayClock(event.gameSeconds)} · ${event.type}`} onClick={() => jumpTo(event.gameSeconds)} aria-label={`Seek to ${formatReplayClock(event.gameSeconds)} ${event.type}`} />)}<span>00:00</span><span>{durationForChart ? formatReplayClock(durationForChart) : 'Duration unavailable'}</span></div>
               : <p className="replay-empty-note">No timestamped objective or tower events are indexed for this game.</p>}
-            <p className="replay-footnote">Dragon, Baron, tower, and Herald events are shown only when explicitly indexed. Missing categories are unrecorded, not zero.</p>
+            <p className="replay-footnote">Dragon, Baron, tower, Herald, Void Grub, and Atakhan events are shown only when explicitly indexed or observed in the snapshot. Missing categories are unrecorded, not zero.</p>
           </section>
           <section className="replay-panel replay-player-analysis"><header><div><span className="eyebrow mono">PLAYER TELEMETRY</span><h3>Combat & Activity</h3></div></header>
             {snapshot?.teams.some((team) => team.players.length > 0) ? <div className="replay-analysis-list">{allPlayers.map((player) => <div className={`replay-analysis-row${selectedPlayerKey === player.playerKey ? ' is-selected' : ''}`} key={player.playerKey}><span>{player.champion?.name || player.name || player.playerId}</span><b>{player.observed && (player.observed.kills !== null || player.observed.deaths !== null || player.observed.assists !== null) ? `${player.observed.kills ?? '—'} / ${player.observed.deaths ?? '—'} / ${player.observed.assists ?? '—'}` : 'K/D/A not recorded'}</b><small>LVL {player.observed?.level ?? '—'} · CS {player.observed?.cs ?? '—'} (JNG {player.observed?.jungleMinionsKilled ?? '—'}) · GOLD {formatNetWorth(player.observed?.goldEarned)} · NW/min {player.observed?.netWorth !== null && player.observed?.netWorth !== undefined && playhead > 0 ? formatNetWorth(player.observed.netWorth / (playhead / 60)) : 'Not available'}</small></div>)}</div> : <p className="replay-empty-note">Player combat metrics are unavailable until an observed replay snapshot contains player entities.</p>}

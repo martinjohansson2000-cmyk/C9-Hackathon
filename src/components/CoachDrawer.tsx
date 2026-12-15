@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion, type Variants } from 'motion/react';
 import type { Champion } from '../types/Champion.ts';
 import type { DraftState, SeriesGameState, TeamSide } from '../types/Draft.ts';
@@ -6,16 +6,20 @@ import type { GridGame } from '../types/MatchData.ts';
 import type { DraftDecision } from '../services/DraftDecisionEngine.ts';
 import type { DraftScenario } from '../services/DraftScenarioPlanner.ts';
 import type { DraftInsights, TeamDraftProfile } from '../services/DraftAnalysis.ts';
+import { gridDataService } from '../services/GridDataService.ts';
+import type { ActiveRosterPlayer } from '../services/rosterResolver.ts';
 import type { DraftScoutingAction } from '../services/DraftTurnHistory.ts';
 import type { ReplayBundleDraftAction, ReplayGameMetadata } from '../domain/replay/ReplayBundle.ts';
 import { useDraftStore } from '../store/useDraftStore.ts';
 import type { TeamIdentity } from './TeamMark.tsx';
 import { TeamMark } from './TeamMark.tsx';
 import { getChampionIconUrl, getChampionSplashUrl } from '../services/ChampionService.ts';
-import { buildTeamScoutingBrief, catalogueScoutingPicks, selectScoutingPicksByRole, type ScoutingSideFilter, type ScoutingWindow, type TeamScoutingBrief } from '../core/teamScouting.ts';
-import { DRAFT_ROLES } from '../core/draftCore.ts';
+import { buildTeamScoutingBrief, catalogueScoutingPicks, filterTrendEntriesByRole, laneGamesInSliceByChampion as restrictLaneGamesToSlice, listScoutingEvents, listScoutingPatches, listScoutingWindowYears, resolveCandidateRoles, scoutingRolePicksFromProfiles, selectScoutingPicksByRole, type ScoutingSideFilter, type ScoutingWindow, type TeamScoutingBrief } from '../core/teamScouting.ts';
+import { DRAFT_ROLES, normalizeDraftRole } from '../core/draftCore.ts';
 import { buildDraftApproach } from '../core/draftApproach.ts';
-import { buildPatchMetaByChampion, CURRENT_LIVE_PATCH, formatPatchLabel, isCurrentLivePatch, type PatchCohortScope } from '../core/patchMeta.ts';
+import { buildDraftApproachBoard } from '../core/draftApproachScouting.ts';
+import { buildPatchMetaByChampion, buildPatchOverview, countPatchOverviewGamesByPatch, fitPatchImpactCalibration, formatPatchOverviewCauseDescription, formatPatchOverviewRoleFitNote, formatPatchLabel, formatPatchOptionLabel, isCurrentLivePatch, listPatchOverviewLeagues, listPatchOverviewPatches, normalizePatchKey, sortPatchOverviewMovers, sortPatchOverviewProjections, togglePatchOverviewMoverSort, togglePatchOverviewProjectionSort, togglePatchOverviewSort, type PatchMetaWindow, type PatchOverviewChampionMeta, type PatchOverviewMoverSort, type PatchOverviewMoverSortField, type PatchOverviewProjectionSort, type PatchOverviewProjectionSortField, type PatchOverviewSort, type PatchOverviewSortField } from '../core/patchMeta.ts';
+import { loadPatchBalanceFeed } from '../core/patchBalanceFeed.ts';
 import { isIntentPreservingAlternative } from '../services/DraftIntent.ts';
 import { buildLiveDraftPreview } from './liveDraftPreview.ts';
 import { COACH_TABS, getCoachTabGuidance, type CoachSection } from './coachTabGuidance.ts';
@@ -45,6 +49,8 @@ interface CoachDrawerProps {
   };
   teams: { blue: TeamIdentity; red: TeamIdentity };
   insights: DraftInsights | null;
+  selectedPatch: string;
+  patchOptions?: string[];
   gridTeamIds: Partial<Record<TeamSide, string>>;
   lineups: Record<string, Array<{ playerId: string; name: string; role: string }>>;
   championById: Map<number, Champion>;
@@ -59,6 +65,7 @@ interface CoachDrawerProps {
 type CoachContentProps = CoachDrawerProps;
 
 const TABS = COACH_TABS;
+const PATCH_BALANCE_FEED = loadPatchBalanceFeed();
 
 const drawerEase = [0.16, 1, 0.3, 1] as const;
 const liveContentVariants: Variants = {
@@ -83,8 +90,8 @@ function opposingSide(side: TeamSide): TeamSide {
 }
 
 function makeDraftApproachContext(
-  { insights, gridTeamIds, teams, state, championById, lineups }: CoachContentProps,
-  options: { coachingSide?: TeamSide; sideOverride?: boolean; cohortScope?: PatchCohortScope | null } = {},
+  { insights, gridTeamIds, teams, state, championById, lineups, selectedPatch }: CoachContentProps,
+  options: { coachingSide?: TeamSide } = {},
 ) {
   const effectiveSide = options.coachingSide ?? state.userSide;
   const opponentSide = opposingSide(effectiveSide);
@@ -98,20 +105,42 @@ function makeDraftApproachContext(
   const opponentRoster = opponentRosterIntelligence
     ? opponentRosterIntelligence.activeRoster.map(({ playerId, role }) => ({ playerId, role }))
     : lineups[opponentTeamId || ''];
-  const opponentBrief = buildTeamScoutingBrief(insights?.draftTurnIndex, opponentTeamId, { side: options.sideOverride ? opponentSide : 'all', window: 'latest-patch' });
-  const coachedTeamBrief = buildTeamScoutingBrief(insights?.draftTurnIndex, coachedTeamId, { side: options.sideOverride ? effectiveSide : 'all', window: 'latest-patch' });
+  const opponentBrief = buildTeamScoutingBrief(insights?.draftTurnIndex, opponentTeamId, { side: 'all', window: 'latest-patch', patch: selectedPatch });
+  const coachedTeamBrief = buildTeamScoutingBrief(insights?.draftTurnIndex, coachedTeamId, { side: 'all', window: 'latest-patch', patch: selectedPatch });
   const indexedGames = insights?.draftTurnIndex?.scoutingGames ?? [];
-  const patchMetaByChampion = options.cohortScope && insights?.draftTurnIndex?.scoutingGames?.length
-    ? buildPatchMetaByChampion(insights.draftTurnIndex.scoutingGames, insights.draftTurnIndex.patchesByRecency ?? [], {
-      activePatch: insights.patchMetaByChampion?.activePatch ?? insights.currentPatch,
+  const selectedPatchLabel = formatPatchLabel(selectedPatch);
+  const selectedPatchGames = indexedGames.filter((game) => formatPatchLabel(game.patch) === selectedPatchLabel);
+  const emptySelectedPatchMeta = (leagues: readonly string[] = [], minimumPatchGames = 10): PatchMetaWindow => ({
+    activePatch: selectedPatch,
+    patches: [selectedPatchLabel],
+    patchWindow: `Patch ${selectedPatchLabel} · no indexed drafts`,
+    cohortLabel: `0 indexed Patch ${selectedPatchLabel} games${leagues.length ? ` across ${leagues.join('/')}` : ''}`,
+    leagues: [...leagues],
+    patchGamesTotal: 0,
+    minimumPatchGames,
+    usedFallback: false,
+    champions: {},
+  });
+  const builtSelectedPatchMeta = insights?.draftTurnIndex?.scoutingGames
+    ? buildPatchMetaByChampion(selectedPatchGames, insights.draftTurnIndex.patchesByRecency ?? [], {
+      activePatch: selectedPatch,
       leagues: insights.patchMetaByChampion?.leagues,
-      scope: options.cohortScope,
+      scope: 'current',
     })
-    : insights?.patchMetaByChampion;
-  const patches = patchMetaByChampion?.patches ?? [];
-  const patch = opponentBrief.patchWindow.startsWith('Patch ') ? opponentBrief.patchWindow.slice('Patch '.length) : undefined;
+    : undefined;
+  const providedSelectedPatchMeta = insights?.patchMetaByChampion?.patches.length === 1
+    && formatPatchLabel(insights.patchMetaByChampion.patches[0]) === selectedPatchLabel
+    ? insights.patchMetaByChampion
+    : undefined;
+  const patchMetaByChampion = builtSelectedPatchMeta?.patches.length
+    ? builtSelectedPatchMeta
+    : providedSelectedPatchMeta
+      ?? emptySelectedPatchMeta(
+        builtSelectedPatchMeta?.leagues ?? insights?.patchMetaByChampion?.leagues ?? [],
+        builtSelectedPatchMeta?.minimumPatchGames ?? insights?.patchMetaByChampion?.minimumPatchGames ?? 10,
+      );
   const opponentScoutingGames = indexedGames.filter((scoutingGame) => scoutingGame.actions.some((action) => action.teamId === opponentTeamId)
-    && (patches.length > 0 ? patches.includes(scoutingGame.patch || '') : !patch || scoutingGame.patch === patch));
+    && formatPatchLabel(scoutingGame.patch) === selectedPatchLabel);
   const approach = buildDraftApproach({
     opponentBrief,
     coachedTeamBrief,
@@ -163,29 +192,13 @@ export function CoachDrawer(props: CoachDrawerProps) {
     const body = document.body;
     const previousRootOverflow = root.style.overflow;
     const previousBodyOverflow = body.style.overflow;
-    const previousHeaderOffset = root.style.getPropertyValue('--coach-header-offset');
-    const header = document.querySelector<HTMLElement>('.app-header');
-    const updateHeaderOffset = () => {
-      if (header) root.style.setProperty('--coach-header-offset', `${header.getBoundingClientRect().bottom}px`);
-    };
 
     root.style.overflow = 'hidden';
     body.style.overflow = 'hidden';
-    updateHeaderOffset();
-
-    const observer = header && typeof ResizeObserver !== 'undefined'
-      ? new ResizeObserver(updateHeaderOffset)
-      : null;
-    if (header) observer?.observe(header);
-    window.addEventListener('resize', updateHeaderOffset);
 
     return () => {
-      observer?.disconnect();
-      window.removeEventListener('resize', updateHeaderOffset);
       root.style.overflow = previousRootOverflow;
       body.style.overflow = previousBodyOverflow;
-      if (previousHeaderOffset) root.style.setProperty('--coach-header-offset', previousHeaderOffset);
-      else root.style.removeProperty('--coach-header-offset');
     };
   }, [open]);
 
@@ -258,15 +271,341 @@ export function CoachDrawer(props: CoachDrawerProps) {
                 {tabGuidance
                   ? <div className="coach-waiting" role="status"><h1>{tabGuidance.title}</h1><p>{tabGuidance.message}</p></div>
                   : tab === 'opponent' ? <PreGameContent {...props} />
-                    : tab === 'approach' ? <DraftApproachContent {...props} />
-                      : tab === 'live' ? <LiveContent {...props} />
-                        : <ReviewContent {...props} />}
+                    : tab === 'patch-overview' ? <PatchOverviewContent {...props} />
+                      : tab === 'approach' ? <DraftApproachContent {...props} />
+                        : tab === 'live' ? <LiveContent {...props} />
+                          : <ReviewContent {...props} />}
               </div>
             </motion.aside>
           </motion.div>
         )}
       </AnimatePresence>
     </>
+  );
+}
+
+function PatchOverviewContent({ insights, selectedPatch, patchOptions: knownPatchOptions, championById }: CoachContentProps) {
+  const games = insights?.draftTurnIndex?.scoutingGames ?? [];
+  const patchesByRecency = insights?.draftTurnIndex?.patchesByRecency ?? [];
+  const gamesByPatch = useMemo(() => countPatchOverviewGamesByPatch(games), [games]);
+  const rolePicks = useMemo(() => scoutingRolePicksFromProfiles(insights?.teams ?? {}), [insights?.teams]);
+  const [patchFilter, setPatchFilter] = useState(() => formatPatchLabel(selectedPatch));
+  const [leagueFilter, setLeagueFilter] = useState('GLOBAL');
+  const [sideFilter, setSideFilter] = useState<'all' | 'blue' | 'red'>('all');
+  const [roleFilter, setRoleFilter] = useState('ALL');
+  const [sortMode, setSortMode] = useState<PatchOverviewSort>('presence');
+  const [hasManuallySortedTable, setHasManuallySortedTable] = useState(false);
+  const [projectionSortMode, setProjectionSortMode] = useState<PatchOverviewProjectionSort>('expected-impact');
+  const [hasManuallySortedProjection, setHasManuallySortedProjection] = useState(false);
+  const [moverSortMode, setMoverSortMode] = useState<PatchOverviewMoverSort>('magnitude');
+  const [expandedMoverKey, setExpandedMoverKey] = useState<string | null>(null);
+  const [expandedProjectionKey, setExpandedProjectionKey] = useState<string | null>(null);
+  const patchOptions = useMemo(
+    () => listPatchOverviewPatches(games, patchesByRecency, selectedPatch, [...Object.keys(PATCH_BALANCE_FEED), ...(knownPatchOptions ?? [])]),
+    [games, knownPatchOptions, patchesByRecency, selectedPatch],
+  );
+  const leagueOptions = useMemo(() => listPatchOverviewLeagues(games), [games]);
+
+  useEffect(() => setPatchFilter(formatPatchLabel(selectedPatch)), [selectedPatch]);
+  useEffect(() => {
+    if (patchFilter && !patchOptions.includes(patchFilter)) setPatchFilter(formatPatchLabel(selectedPatch) || patchOptions[0] || '');
+  }, [patchFilter, patchOptions, selectedPatch]);
+  useEffect(() => {
+    if (leagueFilter !== 'GLOBAL' && !leagueOptions.includes(leagueFilter)) setLeagueFilter('GLOBAL');
+  }, [leagueFilter, leagueOptions]);
+
+  const patchCalibration = useMemo(() => fitPatchImpactCalibration(games, PATCH_BALANCE_FEED, { cohortLeague: leagueFilter }), [games, leagueFilter]);
+  const overview = useMemo(() => buildPatchOverview(games, patchesByRecency, {
+    patch: patchFilter || selectedPatch,
+    league: leagueFilter,
+    role: roleFilter,
+    side: sideFilter,
+    sort: sortMode,
+    championById,
+    patchBalanceFeed: PATCH_BALANCE_FEED,
+    impactCalibration: patchCalibration,
+    rolePicks,
+  }), [championById, games, leagueFilter, patchCalibration, patchFilter, patchesByRecency, roleFilter, rolePicks, selectedPatch, sideFilter, sortMode]);
+  const fallbackReferencePatch = overview.patchGamesTotal === 0 ? overview.previousPatch : undefined;
+
+  const moverSortDirection = (mode: PatchOverviewMoverSort): 'asc' | 'desc' => mode.endsWith('-asc') ? 'asc' : 'desc';
+  const renderMoverSortHeader = (field: PatchOverviewMoverSortField, label: string) => {
+    const active = moverSortMode.startsWith(`${field}-`);
+    const direction = moverSortDirection(moverSortMode);
+    const directionLabel = direction === 'desc' ? 'descending' : 'ascending';
+    return <th scope="col" aria-sort={active ? directionLabel : 'none'} key={field}>
+      <button type="button" className={`patch-overview-sort-button type-table-header${active ? ' is-active' : ''}`} aria-label={`Sort meta movers by ${label} ${active ? directionLabel : 'descending'}`} onClick={() => setMoverSortMode((current) => togglePatchOverviewMoverSort(current, field))}>
+        {label}<span aria-hidden="true">{active ? direction === 'desc' ? ' ↓' : ' ↑' : ' ↕'}</span>
+      </button>
+    </th>;
+  };
+  const projectionSortDirection = (mode: PatchOverviewProjectionSort): 'asc' | 'desc' => mode.endsWith('-asc') ? 'asc' : 'desc';
+  const projectionSortField = (mode: PatchOverviewProjectionSort): PatchOverviewProjectionSortField =>
+    (mode.endsWith('-asc') ? mode.slice(0, -4) : mode) as PatchOverviewProjectionSortField;
+  const renderProjectionSortButton = (field: PatchOverviewProjectionSortField, label: string) => {
+    const active = projectionSortField(projectionSortMode) === field;
+    const direction = projectionSortDirection(projectionSortMode);
+    const directionLabel = direction === 'desc' ? 'descending' : 'ascending';
+    return <button key={field} type="button" className={`patch-overview-sort-button type-table-header${active ? ' is-active' : ''}`} aria-label={`Sort predicted patch effects by ${label} ${active ? directionLabel : 'descending'}`} onClick={() => {
+        setProjectionSortMode((current) => togglePatchOverviewProjectionSort(current, field, hasManuallySortedProjection));
+        setHasManuallySortedProjection(true);
+      }}>
+        {label}<span aria-hidden="true">{active ? direction === 'desc' ? ' ↓' : ' ↑' : ' ↕'}</span>
+      </button>;
+  };
+  const renderMovers = (entries: PatchOverviewChampionMeta[], direction: 'rising' | 'falling') => <div className="patch-overview-mover-table-wrap"><table className="patch-overview-mover-table">
+    <thead><tr><th scope="col">#</th>{renderMoverSortHeader('role', 'CHAMPION / ROLE')}{renderMoverSortHeader('projected-presence', 'PROJECTED PRESENCE %')}</tr></thead>
+    <tbody>{entries.length === 0
+      ? <tr><td colSpan={3} className="empty-note">{overview.previousPatch ? 'No presence movement in this slice.' : 'No prior indexed patch is available for comparison.'}</td></tr>
+      : sortPatchOverviewMovers(entries, moverSortMode).slice(0, 10).flatMap((entry, index) => {
+        const key = `${direction}-${entry.championId}`;
+        const panelId = `patch-overview-mover-detail-${key}`;
+        const isExpanded = expandedMoverKey === key;
+        const projectedPresence = Number.isFinite(entry.projectedPresenceRate)
+          ? Math.max(0, Math.min(100, entry.projectedPresenceRate))
+          : 0;
+        return [
+          <tr key={`mover-${key}`}>
+            <td className="mono">#{index + 1}</td>
+            <td><button
+              type="button"
+              className="patch-overview-mover-champion-button"
+              aria-label={`${isExpanded ? 'Hide' : 'Show'} expected presence details for ${entry.championName}`}
+              aria-expanded={isExpanded}
+              aria-controls={panelId}
+              onClick={() => setExpandedMoverKey(isExpanded ? null : key)}
+            ><span className="patch-overview-mover-champion"><ScoutingPortrait championId={entry.championId} championById={championById} /><span><strong title={entry.championName}>{entry.championName}</strong><span className="patch-overview-role-badges">{entry.roles.length
+              ? entry.roles.map((role) => <b className="mono" key={role}>{role.toUpperCase()}</b>)
+              : <b className="mono">ROLE UNASSIGNED</b>}</span></span></span><span className="patch-overview-mover-disclosure" aria-hidden="true">{isExpanded ? '−' : '+'}</span></button></td>
+            <td><div className={`patch-overview-mover-presence ${direction}`}>
+              <strong className="mono">{projectedPresence.toFixed(1)}%</strong>
+              <span className="patch-overview-mover-presence-track" role="img" aria-label={`${entry.championName} expected presence ${projectedPresence.toFixed(1)} percent`}><i style={{ width: `${projectedPresence}%` }} /></span>
+              <small className="mono">PATCH SAMPLE</small>
+            </div></td>
+          </tr>,
+          <tr id={panelId} key={`detail-row-${key}`} className={`patch-overview-mover-detail-row${isExpanded ? ' is-open' : ''}`} aria-hidden={!isExpanded}>
+            <td colSpan={3}><AnimatePresence initial={false}>{isExpanded && <motion.div
+              className="patch-overview-mover-detail"
+              role="region"
+              aria-label={`${entry.championName} expected presence causes`}
+              initial={{ height: 0, opacity: 0, y: -4 }}
+              animate={{ height: 'auto', opacity: 1, y: 0 }}
+              exit={{ height: 0, opacity: 0, y: -4 }}
+              transition={{ duration: 0.2, ease: 'easeOut' }}
+            >
+              <div className="patch-overview-mover-detail-heading"><strong>{entry.championName} · Expected presence</strong><span className="mono">{projectedPresence.toFixed(1)}%</span></div>
+              <p className="patch-overview-detail-copy">{entry.patchGamesTotal > 0
+                ? 'Presence is measured from indexed drafts on this patch. Balance-feed entries below are model signals, not proof of match causality.'
+                : 'Presence is modeled from the last recorded pro baseline and tracked patch changes; it is not an observed result.'}</p>
+              {entry.projectionCauses.length
+                ? <ul>{entry.projectionCauses.map((cause, causeIndex) => <li key={`${cause.patch}-${cause.kind}-${cause.coachTag}-${causeIndex}`}>
+                  <span className="mono whitespace-nowrap">Patch {formatPatchLabel(cause.patch)}</span>
+                  <span>{formatPatchOverviewCauseDescription(cause, entry.championName)}</span>
+                  {cause.estimatedShiftPp !== undefined && <strong className={`mono whitespace-nowrap ${cause.estimatedShiftPp > 0 ? 'rising' : cause.estimatedShiftPp < 0 ? 'falling' : ''}`}>{cause.estimatedShiftPp > 0 ? '+' : ''}{cause.estimatedShiftPp.toFixed(1)} pp estimated</strong>}
+                </li>)}</ul>
+                : <span className="patch-overview-mover-no-cause">No champion-specific balance-feed change is linked to this presence value.</span>}
+              <p className="patch-overview-detail-copy">{entry.proImpactNote}</p>
+            </motion.div>}</AnimatePresence></td>
+          </tr>,
+        ];
+      })}</tbody>
+  </table></div>;
+
+  const sortHeaderField = (mode: PatchOverviewSort): string => mode === 'role-asc' || mode === 'role-desc'
+    ? 'role'
+    : mode.endsWith('-asc') ? mode.slice(0, -4) : mode;
+  const sortHeaderDirection = (mode: PatchOverviewSort): 'asc' | 'desc' => mode === 'role-asc' || mode.endsWith('-asc') ? 'asc' : 'desc';
+  const renderSortHeader = (field: PatchOverviewSortField, label: string) => {
+    const active = sortHeaderField(sortMode) === field;
+    const direction = sortHeaderDirection(sortMode);
+    const directionLabel = direction === 'desc' ? 'descending' : 'ascending';
+    return <th scope="col" aria-sort={active ? directionLabel : 'none'} key={field}>
+      <button type="button" className={`patch-overview-sort-button type-table-header${active ? ' is-active' : ''}`} aria-label={`Sort by ${label} ${active ? directionLabel : 'descending'}`} onClick={() => {
+        setSortMode((current) => togglePatchOverviewSort(current, field, hasManuallySortedTable));
+        setHasManuallySortedTable(true);
+      }}>
+        {label}<span aria-hidden="true">{active ? direction === 'desc' ? ' ↓' : ' ↑' : ' ↕'}</span>
+      </button>
+    </th>;
+  };
+
+  return (
+    <div className="coach-page patch-overview-page">
+      <header className="patch-overview-heading">
+        <div><span className="eyebrow mono">PATCH OVERVIEW · META PULSE</span><h1 className="type-page-title">{overview.patch ? `Patch ${formatPatchLabel(overview.patch)}` : 'Patch meta'}</h1>
+          <p className="mono">{overview.patchGamesTotal} ELIGIBLE GAMES · {overview.league === 'GLOBAL' ? 'GLOBAL' : overview.league} COHORT</p></div>
+        <span className="patch-overview-selected mono">SETUP PATCH · {formatPatchLabel(selectedPatch) || 'NO PATCH'}</span>
+      </header>
+      <p className="patch-overview-follow-note">Patch Overview starts on the Setup patch. Switching this local filter does not change Setup or Draft Approach.</p>
+
+      <section className="patch-overview-filters" aria-label="Patch Overview filters">
+        <label><span>PATCH</span><select aria-label="Patch overview patch filter" value={patchFilter} onChange={(event) => setPatchFilter(event.target.value)}>
+          {patchOptions.length ? patchOptions.map((patch) => <option key={patch} value={patch}>PATCH {formatPatchOptionLabel(patch, gamesByPatch)}</option>) : <option value="">No indexed patches</option>}
+        </select></label>
+        <label><span>REGION / LEAGUE</span><select aria-label="Patch overview league filter" value={leagueFilter} onChange={(event) => setLeagueFilter(event.target.value)}>
+          <option value="GLOBAL">Global</option>{leagueOptions.map((league) => <option key={league} value={league}>{league}</option>)}
+        </select></label>
+        <label><span>MAP SIDE</span><select aria-label="Patch overview map side filter" value={sideFilter} onChange={(event) => setSideFilter(event.target.value as 'all' | 'blue' | 'red')}>
+          <option value="all">ALL</option><option value="blue">BLUE</option><option value="red">RED</option>
+        </select></label>
+      </section>
+
+      <section className="patch-overview-pulse" aria-label="Patch pulse and balance indicators">
+        <div className="patch-overview-pulse-main">
+          <div className="patch-overview-pulse-title"><span className="eyebrow mono">PATCH PULSE</span><strong>{overview.patchGamesTotal} <small>GAMES</small></strong></div>
+          <div className="patch-overview-side-rates">
+            <span className="mono blue">BLUE {overview.blueWinRate.toFixed(1)}%</span>
+            <div className="patch-overview-win-track" role="img" aria-label={`Blue side win rate ${overview.blueWinRate.toFixed(1)} percent; Red side win rate ${overview.redWinRate.toFixed(1)} percent`}>
+              <i className="blue" style={{ width: `${overview.blueWinRate}%` }} /><i className="red" style={{ width: `${overview.redWinRate}%` }} />
+            </div>
+            <span className="mono red">RED {overview.redWinRate.toFixed(1)}%</span>
+          </div>
+          <small className="patch-overview-outcome-note">{overview.blueOutcomeGames ? `${overview.blueOutcomeGames} games with recorded winners` : 'No recorded outcomes in this slice'}</small>
+        </div>
+        <div className="patch-overview-balance" aria-label="Patch balance changes">
+          <span className="eyebrow mono">BALANCE FEED · {formatPatchLabel(overview.patch) || 'NO PATCH'}</span>
+          {overview.balanceChanges.length || overview.systemShifts.length
+            ? <div className="patch-overview-badges">
+              {overview.balanceChanges.map((change) => <span className={`patch-overview-badge ${change.direction}`} key={`champ-${change.championId}`}>
+                <b>{change.direction.replace('_', ' ').toUpperCase()}</b> {championById.get(change.championId)?.name ?? `Champion ${change.championId}`} · {change.coachTag}
+              </span>)}
+              {overview.systemShifts.map((shift, index) => <span className="patch-overview-badge system" key={`system-${index}`}>
+                <b>{shift.direction.replace('_', ' ').toUpperCase()}</b> {shift.coachTag}
+              </span>)}
+            </div>
+            : <span className="patch-overview-no-balance">No verified champion or system changes loaded for this patch.</span>}
+        </div>
+      </section>
+
+      {overview.patchGamesTotal === 0 && <aside className="patch-overview-fallback" role="status">
+        <strong className="mono">0G PATCH FALLBACK</strong>
+        <span>{fallbackReferencePatch
+          ? `${formatPatchLabel(fallbackReferencePatch)} → ${formatPatchLabel(overview.patch)} · ${patchCalibration.mode}`
+          : `NO POPULATED REFERENCE → ${formatPatchLabel(overview.patch)} · ${patchCalibration.mode}`}</span>
+      </aside>}
+
+      {overview.patchGamesTotal > 0 && <section className="patch-overview-movers-section" aria-label="Meta movers">
+        <div className="patch-overview-movers-heading">
+          <div className="patch-overview-section-heading"><span>META MOVERS</span><small className="mono">PICKS ONLY · {overview.previousPatch ? `VS ${formatPatchLabel(overview.previousPatch)}` : 'NO PRIOR PATCH'}</small></div>
+        </div>
+        <div className="patch-overview-mover-columns">
+          <article><header><span>RISING PRESENCE</span><small className="mono">TOP +PP · PICKS ONLY</small></header>{renderMovers(overview.risers, 'rising')}</article>
+          <article><header><span>FALLING PRESENCE</span><small className="mono">TOP −PP · PICKS ONLY</small></header>{renderMovers(overview.fallers, 'falling')}</article>
+        </div>
+      </section>}
+
+      {overview.patchGamesTotal === 0 && <section className="patch-overview-projection-section" aria-label="Predicted patch effects">
+        <div className="patch-overview-projection-heading">
+          <div className="patch-overview-section-heading"><span>PREDICTED PATCH EFFECTS</span><small className="mono">CHAMPION-BY-CHAMPION · {overview.champions.length} CHAMPIONS · {patchCalibration.mode} · WALK-FORWARD {overview.projectionBacktest.confidenceTier.toUpperCase()} · {overview.projectionBacktest.forecastCount} FORECASTS</small></div>
+        </div>
+        <p className="patch-overview-projection-note type-helper">No professional games have been recorded on patch {formatPatchLabel(overview.patch)} yet, so these are pre-patch estimates—not observed match results. Duo-partner buffs, series-depth role demand, and walk-forward calibration inform the projections.</p>
+        <div className="patch-overview-role-filter" role="group" aria-label="Patch Overview role filters; click the active role again to clear">
+          {DRAFT_ROLES.map((role) => {
+            const value = role.toUpperCase();
+            return <button key={value} type="button" aria-pressed={roleFilter === value} className={`${roleFilter === value ? 'scouting-filter is-active' : 'scouting-filter'} type-badge`} onClick={() => setRoleFilter((current) => current === value ? 'ALL' : value)}>{value}</button>;
+          })}
+        </div>
+        {overview.champions.length === 0
+          ? <p className="empty-note">No champion catalog or historical pro entries are available for this slice.</p>
+          : <div className="patch-overview-projection-table-wrap"><table className="patch-overview-projection-table">
+            <thead><tr>
+              <th scope="col" aria-sort={projectionSortField(projectionSortMode) === 'champion' ? projectionSortDirection(projectionSortMode) === 'desc' ? 'descending' : 'ascending' : 'none'}>{renderProjectionSortButton('champion', 'CHAMPION')}</th>
+              <th scope="col" aria-sort={projectionSortField(projectionSortMode) === 'projected-presence' ? projectionSortDirection(projectionSortMode) === 'desc' ? 'descending' : 'ascending' : projectionSortField(projectionSortMode) === 'expected-impact' ? projectionSortDirection(projectionSortMode) === 'desc' ? 'descending' : 'ascending' : 'none'}>
+                <div className="patch-overview-projection-metric-heading">
+                  {renderProjectionSortButton('projected-presence', 'PROJECTED PRESENCE %')}
+                  {renderProjectionSortButton('expected-impact', 'EST. CHANGE FROM LAST PRO')}
+                </div>
+              </th>
+            </tr></thead>
+            <tbody>{sortPatchOverviewProjections(overview.champions, projectionSortMode).map((entry) => {
+              const key = `projection-${entry.championId}`;
+              const panelId = `patch-overview-projection-detail-${entry.championId}`;
+              const isExpanded = expandedProjectionKey === key;
+              const projectedWidth = Math.max(0, Math.min(100, entry.projectedPresenceRate));
+              const shift = entry.estimatedPresenceShiftPp;
+              const shiftLabel = `${shift > 0 ? '+' : ''}${shift.toFixed(1)} pp`;
+              return <Fragment key={entry.championId}>
+                <tr>
+                  <td><button
+                    type="button"
+                    className="patch-overview-projection-champion-button"
+                    aria-label={`${isExpanded ? 'Hide' : 'Show'} estimated change explanation for ${entry.championName}`}
+                    aria-expanded={isExpanded}
+                    aria-controls={panelId}
+                    onClick={() => setExpandedProjectionKey(isExpanded ? null : key)}
+                  >
+                    <span className="patch-overview-projection-champion">
+                      <ScoutingPortrait championId={entry.championId} championById={championById} />
+                      <strong title={entry.championName}>{entry.championName}</strong>
+                    </span>
+                    <span className={`patch-overview-projection-confidence confidence-${entry.projectionConfidence.toLowerCase()}`} title={`Walk-forward calibrated ${entry.projectionConfidence.toLowerCase()} confidence`}>{entry.projectionConfidence} confidence</span>
+                    <span className="patch-overview-mover-disclosure" aria-hidden="true">{isExpanded ? '−' : '+'}</span>
+                  </button></td>
+                  <td><div className="patch-overview-projection-metrics">
+                    <div className="patch-overview-projection-values">
+                      <strong className="mono type-metric" title="Projected presence">{entry.projectedPresenceRate.toFixed(1)}%</strong>
+                      <strong className={`mono type-metric ${shift > 0 ? 'rising' : shift < 0 ? 'falling' : ''}`} title={`Estimated change from last pro presence: ${shift > 0 ? '+' : ''}${shift.toFixed(1)} percentage points`}>{shiftLabel}</strong>
+                    </div>
+                    <span className="patch-overview-projection-track" role="img" aria-label={`${entry.championName} projected presence ${entry.projectedPresenceRate.toFixed(1)} percent`}><i style={{ width: `${projectedWidth}%` }} /></span>
+                  </div></td>
+                </tr>
+                <tr id={panelId} className="patch-overview-projection-detail-row" aria-hidden={!isExpanded}>
+                  <td colSpan={2}><AnimatePresence initial={false}>{isExpanded && <motion.div
+                    className="patch-overview-projection-detail patch-overview-mover-detail"
+                    role="region"
+                    aria-label={`${entry.championName} estimated change explanation`}
+                    initial={{ height: 0, opacity: 0, y: -4 }}
+                    animate={{ height: 'auto', opacity: 1, y: 0 }}
+                    exit={{ height: 0, opacity: 0, y: -4 }}
+                    transition={{ duration: 0.22, ease: 'easeOut' }}
+                  >
+                    <div className="patch-overview-mover-detail-heading">
+                      <strong>{entry.championName} · Estimated change from last pro</strong>
+                      <span className="mono">{entry.lastProPresenceRate.toFixed(1)}% → {entry.projectedPresenceRate.toFixed(1)}% · {shiftLabel}</span>
+                    </div>
+                    <p className="patch-overview-detail-copy">{formatPatchOverviewRoleFitNote(entry.roleHistoryCounts, entry.roleShares, roleFilter === 'ALL' ? undefined : roleFilter)}</p>
+                    <p className="patch-overview-detail-copy">{entry.proImpactNote}</p>
+                    {entry.projectionCauses.length
+                      ? <ul>{entry.projectionCauses.map((cause, causeIndex) => <li key={`${cause.patch}-${cause.kind}-${cause.coachTag}-${causeIndex}`}>
+                        <span className="mono whitespace-nowrap">Patch {formatPatchLabel(cause.patch)}</span>
+                        <span>{formatPatchOverviewCauseDescription(cause, entry.championName)}</span>
+                        {cause.estimatedShiftPp !== undefined && <strong className={`mono whitespace-nowrap ${cause.estimatedShiftPp > 0 ? 'rising' : cause.estimatedShiftPp < 0 ? 'falling' : ''}`}>{cause.estimatedShiftPp > 0 ? '+' : ''}{cause.estimatedShiftPp.toFixed(1)} pp estimated</strong>}
+                      </li>)}</ul>
+                      : <span className="patch-overview-mover-no-cause">No direct champion or system balance change is linked to this estimate.</span>}
+                  </motion.div>}</AnimatePresence></td>
+                </tr>
+              </Fragment>;
+            })}</tbody>
+          </table></div>}
+      </section>}
+
+      {overview.patchGamesTotal > 0 && <section className="patch-overview-table-section" aria-label="Sortable champion patch meta">
+        <div className="patch-overview-section-heading"><span>CHAMPION META</span><small className="mono">{overview.patchGamesTotal} GAMES · {overview.champions.length} CHAMPIONS</small></div>
+        {overview.champions.length === 0
+          ? <p className="empty-note">No champion actions match this patch slice yet. Patch balance indicators remain available above when verified notes exist.</p>
+          : <div className="patch-overview-table-wrap"><table className="patch-overview-table">
+            <thead><tr>{renderSortHeader('role', 'CHAMPION / ROLE')}{renderSortHeader('presence', 'PRESENCE %')}{renderSortHeader('pick', 'PICK %')}{renderSortHeader('ban', 'BAN %')}{renderSortHeader('win-rate', 'WIN RATE %')}{renderSortHeader('games', 'GAMES')}{renderSortHeader('actions', 'PICKS / BANS')}{renderSortHeader('trend', 'TREND')}</tr></thead>
+            <tbody>{overview.champions.map((entry) => {
+              const presenceWidth = Math.max(0, Math.min(100, entry.patchPresenceRate));
+              return <tr key={entry.championId}>
+                <td><div className="patch-overview-champion">
+                  <ScoutingPortrait championId={entry.championId} championById={championById} />
+                  <div><strong title={entry.championName}>{entry.championName}</strong><span className="patch-overview-role-badges">{entry.roles.length
+                    ? entry.roles.map((role) => <b className="mono" key={role}>{role.toUpperCase()}</b>)
+                    : <b className="mono">ROLE UNASSIGNED</b>}</span></div>
+                  {entry.balanceDirection && <span className={`patch-overview-row-balance ${entry.balanceDirection}`} title={entry.balanceTag}>{entry.balanceDirection.replace('_', ' ').toUpperCase()}</span>}
+                </div></td>
+                <td><div className="patch-overview-presence"><strong className="mono">{entry.patchPresenceRate.toFixed(1)}%</strong><span className="patch-overview-presence-track" role="img" aria-label={`${entry.patchPresenceRate.toFixed(1)} percent presence`}><i style={{ width: `${presenceWidth}%` }} /></span></div></td>
+                <td className="mono">{entry.patchPickRate.toFixed(1)}%</td><td className="mono">{entry.patchBanRate.toFixed(1)}%</td>
+                <td className="mono">{entry.patchOutcomePicks ? `${entry.patchWinRate.toFixed(1)}%` : '—'}</td>
+                <td className="mono">{entry.patchGamesCount}</td>
+                <td className="mono">{entry.patchPickCount} / {entry.patchBanCount}</td>
+                <td className={`mono ${entry.patchTrendPp !== null && entry.patchTrendPp > 0 ? 'rising' : entry.patchTrendPp !== null && entry.patchTrendPp < 0 ? 'falling' : ''}`}>{entry.hasTrend && entry.patchTrendPp !== null ? `${entry.patchTrendPp > 0 ? '+' : ''}${entry.patchTrendPp.toFixed(1)} pp` : '—'}</td>
+              </tr>;
+            })}</tbody>
+          </table></div>}
+      </section>}
+    </div>
   );
 }
 
@@ -279,6 +618,7 @@ function PreGameContent({
   state,
   championById,
   lineups,
+  selectedPatch: setupSelectedPatch,
 }: PreGameContentProps) {
   const opponentSide = opposingSide(state.userSide);
   const team = teams[opponentSide];
@@ -286,9 +626,72 @@ function PreGameContent({
   const profile: TeamDraftProfile | undefined = teamId ? insights?.teams[teamId] : undefined;
   const rosterIntelligence = teamId ? insights?.rosterIntelligence?.teams[teamId] : undefined;
   const [sideFilter, setSideFilter] = useState<ScoutingSideFilter>('all');
-  const [window, setWindow] = useState<ScoutingWindow>('latest-patch');
+  const [windowMode, setWindowMode] = useState<'setup-patch' | 'recent-10' | 'all-patches' | 'year' | 'patch'>('setup-patch');
+  const [selectedYear, setSelectedYear] = useState<number | null>(null);
+  const [selectedPatch, setSelectedPatch] = useState<string | null>(null);
+  const windowYears = useMemo(() => listScoutingWindowYears(insights?.draftTurnIndex, teamId), [insights?.draftTurnIndex, teamId]);
+  const availablePatches = useMemo(() => listScoutingPatches(insights?.draftTurnIndex, teamId), [insights?.draftTurnIndex, teamId]);
+  useEffect(() => {
+    // Stale selections (team switch) fall back to the newest available
+    // year/patch; entering a mode auto-selects its newest entry.
+    if (windowMode === 'year' && (selectedYear === null || !windowYears.includes(selectedYear))) {
+      setSelectedYear(windowYears[0] ?? null);
+    }
+    if (windowMode === 'patch' && (selectedPatch === null || !availablePatches.includes(selectedPatch))) {
+      setSelectedPatch(availablePatches[0] ?? null);
+    }
+  }, [windowMode, selectedYear, selectedPatch, windowYears, availablePatches]);
   const [picksRoleFilter, setPicksRoleFilter] = useState<string>('All Roles');
-  const brief = useMemo(() => buildTeamScoutingBrief(insights?.draftTurnIndex, teamId, { side: sideFilter, window }), [insights?.draftTurnIndex, sideFilter, teamId, window]);
+  const [bansRoleFilter, setBansRoleFilter] = useState<string>('All Roles');
+  const [eventFilter, setEventFilter] = useState<string>('All Events');
+  const isYearWindow = windowMode === 'year';
+  const availableEvents = useMemo(
+    () => (isYearWindow && selectedYear !== null ? listScoutingEvents(insights?.draftTurnIndex, teamId, selectedYear) : []),
+    [insights?.draftTurnIndex, teamId, isYearWindow, selectedYear],
+  );
+  useEffect(() => {
+    // Events only exist inside a year selection; leaving year mode (or a
+    // year/team without the chosen event) resets to All Events.
+    if (!isYearWindow || (eventFilter !== 'All Events' && !availableEvents.includes(eventFilter))) {
+      setEventFilter('All Events');
+    }
+  }, [isYearWindow, eventFilter, availableEvents]);
+  const effectiveWindow: ScoutingWindow = windowMode === 'year' && selectedYear !== null
+    ? `year-${selectedYear}`
+    : windowMode === 'recent-10' ? windowMode : 'latest-patch';
+  const brief = useMemo(() => buildTeamScoutingBrief(insights?.draftTurnIndex, teamId, {
+    side: sideFilter,
+    window: effectiveWindow,
+    event: isYearWindow ? eventFilter : undefined,
+    patch: windowMode === 'setup-patch' ? setupSelectedPatch : windowMode === 'patch' && selectedPatch ? selectedPatch : undefined,
+  }), [insights?.draftTurnIndex, sideFilter, teamId, effectiveWindow, isYearWindow, eventFilter, windowMode, selectedPatch, setupSelectedPatch]);
+  const sortedActiveRoster = rosterIntelligence
+    ? rosterIntelligence.activeRoster
+      .map((player) => ({ player, lane: scoutRosterLane(player) }))
+      .sort((left, right) => {
+        const laneRank = (lane: string | null) => (lane ? DRAFT_ROLES.indexOf(lane as typeof DRAFT_ROLES[number]) : DRAFT_ROLES.length);
+        return laneRank(left.lane) - laneRank(right.lane)
+          || left.player.playerName.localeCompare(right.player.playerName)
+          || left.player.playerId.localeCompare(right.player.playerId);
+      })
+    : [];
+  const handleWindowModeChange = (value: string) => {
+    if (value === 'year') {
+      setWindowMode('year');
+      setSelectedPatch(null);
+      setSelectedYear((current) => current ?? windowYears[0] ?? null);
+    } else if (value === 'patch') {
+      setWindowMode('patch');
+      setSelectedYear(null);
+      setEventFilter('All Events');
+      setSelectedPatch((current) => current ?? availablePatches[0] ?? null);
+    } else {
+      setWindowMode(value as 'setup-patch' | 'recent-10' | 'all-patches');
+      setSelectedYear(null);
+      setSelectedPatch(null);
+      setEventFilter('All Events');
+    }
+  };
   const entries = Object.entries(profile?.championPicks || {})
     .map(([id, count]) => ({ champion: Number(id), count }))
     .sort((left, right) => right.count - left.count)
@@ -305,7 +708,13 @@ function PreGameContent({
           <span className="eyebrow mono">ENEMY SCOUTING BRIEFING</span>
           <h1>{team.name}</h1>
           <p className="mono">{team.region} · OBSERVED DRAFT ACTIONS</p>
-          {rosterIntelligence && <p className="mono scouting-roster-badge">{rosterIntelligence.continuityBadge}</p>}
+          {sortedActiveRoster.length > 0 && (
+            <div className="scouting-active-roster" role="group" aria-label="Active roster">
+              {sortedActiveRoster.map(({ player, lane }) => (
+                <ScoutRosterPlayer key={player.playerId} player={player} lane={lane} />
+              ))}
+            </div>
+          )}
         </div>
         <TeamMark team={team} />
       </header>
@@ -329,26 +738,53 @@ function PreGameContent({
         </div>
         <label className="scouting-window-select">
           <span className="eyebrow mono">DATA WINDOW</span>
-          <select value={window} onChange={(event) => setWindow(event.currentTarget.value as ScoutingWindow)}>
-            <option value="latest-patch">Latest patch</option>
+          <select value={windowMode} onChange={(event) => handleWindowModeChange(event.currentTarget.value)}>
+            <option value="setup-patch">Setup patch · {formatPatchLabel(setupSelectedPatch)}</option>
             <option value="recent-10">Latest 10 drafts</option>
             <option value="all-patches">All indexed patches</option>
+            <option value="year" disabled={windowYears.length === 0}>Select a Year</option>
+            <option value="patch" disabled={availablePatches.length === 0}>Select a Patch</option>
           </select>
         </label>
       </div>
+      {isYearWindow && (
+        <div className="scouting-year-subsection" role="group" aria-label="Filter scouting by year">
+          <span className="eyebrow mono">YEAR</span>
+          {windowYears.map((year) => (
+            <button key={year} type="button" aria-pressed={selectedYear === year} className={selectedYear === year ? 'scouting-filter is-active' : 'scouting-filter'} onClick={() => setSelectedYear(year)}>{year}</button>
+          ))}
+          <label className="scouting-window-select">
+            <span className="eyebrow mono">EVENT</span>
+            <select value={eventFilter} onChange={(event) => setEventFilter(event.currentTarget.value)} aria-label="Filter scouting by event">
+              <option value="All Events">All Events</option>
+              {availableEvents.map((eventName) => <option key={eventName} value={eventName}>{eventName}</option>)}
+            </select>
+          </label>
+        </div>
+      )}
+      {windowMode === 'patch' && (
+        <div className="scouting-year-subsection" role="group" aria-label="Filter scouting by patch">
+          <label className="scouting-window-select">
+            <span className="eyebrow mono">PATCH</span>
+            <select value={selectedPatch ?? ''} onChange={(event) => setSelectedPatch(event.currentTarget.value)} aria-label="Filter scouting by patch">
+              {availablePatches.map((patch) => <option key={patch} value={patch}>{formatPatchLabel(patch)}</option>)}
+            </select>
+          </label>
+        </div>
+      )}
 
       {brief.status !== 'ready' && <p className="empty-note scouting-status" role="status">{scoutingStatusCopy(brief.status, teamId)}</p>}
       <div className="scouting-grid">
-        <ScoutingRankCard title="TOP PICKS" action="pick" brief={brief} championById={championById} roleFilter={picksRoleFilter} onRoleFilterChange={setPicksRoleFilter} observedRoleGames={profile?.championRoleGames} />
-        <ScoutingRankCard title="TOP BANS" action="ban" brief={brief} championById={championById} />
-        <ScoutingTrendCard direction="up" brief={brief} championById={championById} />
-        <ScoutingTrendCard direction="down" brief={brief} championById={championById} />
-        <ScoutingTimingCard title="PRIORITY PICKS" entries={brief.priorityPicks} brief={brief} championById={championById} direction="early" />
-        <ScoutingTimingCard title="SAVED FOR LAST" entries={brief.savedForLast} brief={brief} championById={championById} direction="late" />
+        <ScoutingRankCard title="TOP PICKS" action="pick" brief={brief} championById={championById} roleFilter={picksRoleFilter} onRoleFilterChange={setPicksRoleFilter} observedRoleGames={profile?.championRoleGames} roleGamesByGame={profile?.championRoleGamesByGame} />
+        <ScoutingRankCard title="TOP BANS" action="ban" brief={brief} championById={championById} roleFilter={bansRoleFilter} onRoleFilterChange={setBansRoleFilter} observedRoleGames={profile?.championRoleGames} roleGamesByGame={profile?.championRoleGamesByGame} />
+        <ScoutingTrendCard direction="up" brief={brief} championById={championById} observedRoleGames={profile?.championRoleGames} roleGamesByGame={profile?.championRoleGamesByGame} />
+        <ScoutingTrendCard direction="down" brief={brief} championById={championById} observedRoleGames={profile?.championRoleGames} roleGamesByGame={profile?.championRoleGamesByGame} />
+        <ScoutingTimingCard title="PRIORITY PICKS" entries={brief.priorityPicks} brief={brief} championById={championById} direction="early" observedRoleGames={profile?.championRoleGames} roleGamesByGame={profile?.championRoleGamesByGame} />
+        <ScoutingTimingCard title="SAVED FOR LAST" entries={brief.savedForLast} brief={brief} championById={championById} direction="late" observedRoleGames={profile?.championRoleGames} roleGamesByGame={profile?.championRoleGamesByGame} />
         <ScoutingPairCard title="MOST COMMON DUOS" entries={brief.commonDuos} totalDrafts={brief.totalDrafts} championById={championById} backToBack={false} />
         <ScoutingPairCard title="MOST COMMON BACK-TO-BACK PICKS" entries={brief.backToBackPicks} totalDrafts={brief.totalDrafts} championById={championById} backToBack />
       </div>
-      <p className="data-caveat scouting-caveat">These are observed GRID draft-action frequencies, not coach intent, champion strength, selection probabilities, or win odds. Pick-slot averages use the canonical first-to-tenth pick sequence; back-to-back pairs are consecutive picks by this team within one pick phase.</p>
+      <p className="data-caveat scouting-caveat">These are observed GRID draft-action frequencies, not coach intent, champion strength, selection probabilities, or win odds. Pick-slot averages use the team's own pick order (1–5); back-to-back pairs are consecutive picks by this team within one pick phase.</p>
 
       <details className="scouting-history-details">
         <summary>SUPPLEMENTAL · ALL-HISTORY TEAM PROFILE</summary>
@@ -401,35 +837,31 @@ function PreGameContent({
   );
 }
 
-function DraftApproachContent(props: CoachContentProps) {
-  const { championById, gridTeamIds, insights, lineups, state, teams } = props;
-  const [sideOverride, setSideOverride] = useState<TeamSide | null>(null);
-  const [cohortScope, setCohortScope] = useState<PatchCohortScope | null>(null);
+function LegacyDraftApproachContent(props: CoachContentProps) {
+  const { championById, gridTeamIds, insights, lineups, selectedPatch, state, teams } = props;
   const [selectedApproachCardKey, setSelectedApproachCardKey] = useState<string | null>(null);
-  useEffect(() => { setSideOverride(null); }, [state.userSide]);
-  const effectiveSide = sideOverride ?? state.userSide;
+  const effectiveSide = state.userSide;
   const { opponentSide, opponentTeam, coachedTeam, opponentTeamId, coachedTeamId, approach, rosterContinuityBadge, patchMetaByChampion } = useMemo(
-    () => makeDraftApproachContext(props, { coachingSide: effectiveSide, sideOverride: sideOverride !== null, cohortScope }),
+    () => makeDraftApproachContext(props, { coachingSide: effectiveSide }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [championById, gridTeamIds, insights, lineups, state.userSide, teams, effectiveSide, sideOverride !== null, cohortScope],
+    [championById, gridTeamIds, insights, lineups, selectedPatch, state.userSide, teams, effectiveSide],
   );
-  const scopeCounts = useMemo(() => {
-    const turnIndex = insights?.draftTurnIndex;
-    const games = turnIndex?.scoutingGames;
-    if (!insights || !turnIndex || !games?.length) return null;
-    const recency = turnIndex.patchesByRecency ?? [];
-    const base = {
-      activePatch: insights.patchMetaByChampion?.activePatch ?? insights.currentPatch,
-      leagues: insights.patchMetaByChampion?.leagues,
-    };
-    return {
-      current: buildPatchMetaByChampion(games, recency, { ...base, scope: 'current' }).patchGamesTotal,
-      'last-two': buildPatchMetaByChampion(games, recency, { ...base, scope: 'last-two' }).patchGamesTotal,
-      all: buildPatchMetaByChampion(games, recency, { ...base, scope: 'all' }).patchGamesTotal,
-    };
-  }, [insights]);
 
   const plan = approach.plan;
+  const strategyBoard = useMemo(() => buildDraftApproachBoard({
+    index: insights?.draftTurnIndex,
+    selectedPatch,
+    ourTeamId: gridTeamIds[effectiveSide],
+    opponentTeamId: gridTeamIds[opponentSide],
+    ourTeamName: coachedTeam.name,
+    opponentTeamName: opponentTeam.name,
+    coachingSide: effectiveSide,
+    ourRegion: coachedTeam.region,
+    opponentRegion: opponentTeam.region,
+    teamProfiles: insights?.teams,
+    championById,
+    patchBalanceFeed: PATCH_BALANCE_FEED,
+  }), [championById, coachedTeam.name, coachedTeam.region, effectiveSide, gridTeamIds, insights?.draftTurnIndex, insights?.teams, opponentSide, opponentTeam.name, opponentTeam.region, selectedPatch]);
 
   const renderChampionRows = (entries: Array<{ championId: number; count: number; roles: string[] }>, emptyText: string) => entries.length === 0
     ? <p className="empty-note">{emptyText}</p>
@@ -461,28 +893,125 @@ function DraftApproachContent(props: CoachContentProps) {
         <div><span className="eyebrow mono">DRAFT APPROACH · SCOUTING & PATCH POWER</span><h1>{coachedTeam.name} vs. {opponentTeam.name}</h1>
           <p className="mono">GLOBAL COHORT · {approach.patchWindow} · {approach.opponentDrafts} OPPONENT DRAFTS</p>
           <p className="draft-approach-roster-badge mono">{opponentTeam.name} ACTIVE ROSTER · {rosterContinuityBadge}</p>
-          <div className="draft-approach-controls">
-            <div className="side-switch" aria-label="Side for this plan">
-              {(['blue', 'red'] as const).map((side) => (
-                <button key={side} type="button" aria-pressed={effectiveSide === side} className={effectiveSide === side ? `side-switch ${side} is-active` : 'side-switch'} onClick={() => setSideOverride(side)}>{side === 'blue' ? 'Blue Side' : 'Red Side'}</button>
-              ))}
-            </div>
-            <div className="draft-approach-scopes" aria-label="Patch cohort scope">
-              {([
-                ['current', `Current Patch (${scopeCounts?.current ?? '—'} games)`],
-                ['last-two', `Last 2 Patches (${scopeCounts?.['last-two'] ?? '—'} games)`],
-                ['all', `All Indexed (${scopeCounts?.all ?? '—'} games)`],
-              ] as const).map(([scope, label]) => (
-                <button key={scope} type="button" aria-pressed={(cohortScope ?? 'current') === scope} className={(cohortScope ?? 'current') === scope ? 'quiet-button mono is-active' : 'quiet-button mono'} onClick={() => setCohortScope(scope)}>{label}</button>
-              ))}
-            </div>
-          </div></div>
+        </div>
         <div className="draft-approach-heading-status">
           <span className={`draft-approach-confidence support-${approach.confidence}`}>{approach.confidence.toUpperCase()} SUPPORT</span>
-          <span className="mono">LIVE PATCH {CURRENT_LIVE_PATCH} · COHORT {patchMetaByChampion?.activePatch ? formatPatchLabel(patchMetaByChampion.activePatch) : 'ALL INDEXED'} · {isCurrentLivePatch(patchMetaByChampion?.activePatch) ? 'CURRENT' : 'EARLIER'}</span>
+          <span className="mono">SELECTED PATCH {formatPatchLabel(selectedPatch)} · {isCurrentLivePatch(selectedPatch) ? 'CURRENT' : 'EARLIER'}</span>
           <span className="mono">COACHING {effectiveSide.toUpperCase()} · {coachedTeam.name}</span>
         </div>
       </header>
+
+      <section className="draft-board-thesis" aria-label="Matchup thesis and scouting provenance">
+        <div className="draft-board-thesis-copy">
+          <span className="eyebrow mono">MATCHUP THESIS · {strategyBoard.opening.slotLabel}</span>
+          <h2>{strategyBoard.thesis.headline}</h2>
+          <p>{strategyBoard.thesis.detail}</p>
+        </div>
+        <div className="draft-board-provenance mono" aria-label="Read-only scouting provenance">
+          <span>PATCH {formatPatchLabel(strategyBoard.sample.selectedPatch)} · {strategyBoard.sample.confidenceLabel}</span>
+          <span>PATCH GAP {formatPatchLabel(strategyBoard.sample.patchGapFrom)} → {formatPatchLabel(strategyBoard.sample.patchGapTo)} · {strategyBoard.sample.calibrationMode}{strategyBoard.sample.calibrationPairedPatches ? ` · ${strategyBoard.sample.calibrationPairedPatches} PAIRED` : ''}</span>
+          <span>OUR {strategyBoard.sample.ourCurrentPatchGames}G + {strategyBoard.sample.ourPreviousPatchGames} HALF-WEIGHT · {strategyBoard.sample.ourPreviousPatch ? formatPatchLabel(strategyBoard.sample.ourPreviousPatch) : 'NO PRIOR PATCH'}</span>
+          <span>THEM {strategyBoard.sample.opponentCurrentPatchGames}G · PATCH TOTAL {strategyBoard.sample.selectedPatchGames}G</span>
+          <span>{strategyBoard.sample.usedPatchFallback ? `PATCH FALLBACK · ${formatPatchLabel(strategyBoard.sample.baselinePatch)}` : `PATCH META · ${strategyBoard.sample.globalGames} GLOBAL / ${strategyBoard.sample.regionalGames} ${strategyBoard.sample.league || 'REGIONAL'} GAMES`}</span>
+          <span>{strategyBoard.patchBalance.championPriors.length
+            ? `BALANCE PRIOR · ${strategyBoard.patchBalance.championPriors.map((prior) => prior.coachTag).join(' · ')}`
+            : 'BALANCE PRIOR · NO VERIFIED CHAMPION ENTRIES'}</span>
+          <span>{strategyBoard.patchBalance.systemShifts.length
+            ? `SYSTEM SHIFT · ${strategyBoard.patchBalance.systemShifts.map((shift) => shift.coachTag).join(' · ')}`
+            : 'SYSTEM SHIFT · NONE LOADED'}</span>
+          <span>{Object.keys(strategyBoard.patchBalance.systemExposureByChampion).length
+            ? 'PROJECTED ITEM/SYSTEM EXPOSURE · HISTORICAL PICK/ROLE PROXY · NOT ITEM PURCHASE DATA'
+            : 'PROJECTED ITEM/SYSTEM EXPOSURE · NO MATCHING PICK/ROLE HISTORY'}</span>
+          {strategyBoard.patchBalance.sourceUrl && <a className="draft-board-source mono" href={strategyBoard.patchBalance.sourceUrl} target="_blank" rel="noreferrer">RIOT PATCH NOTES ↗</a>}
+        </div>
+      </section>
+
+      <section className="draft-board-guardrails" aria-label="Composition guardrails">
+        <header className="draft-board-section-heading"><span>COMPOSITION GUARDRAILS</span><small className="mono">AUTOMATIC · {strategyBoard.opening.side.toUpperCase()} SIDE</small></header>
+        <div className="draft-board-guardrail-pills">
+          <article><span className="eyebrow mono">RECOMMENDED COMP IDENTITY</span><strong>{strategyBoard.guardrails.compIdentity}</strong></article>
+          <article><span className="eyebrow mono">TARGET DAMAGE SPLIT</span><strong>{strategyBoard.guardrails.damageSplit}</strong></article>
+          <article><span className="eyebrow mono">KEY WIN CONDITION</span><strong>{strategyBoard.guardrails.winCondition}</strong></article>
+        </div>
+      </section>
+
+      <section className="draft-board-phase" aria-label="Phase 1 ban exchange">
+        <header className="draft-board-section-heading"><span>PHASE 1 BAN EXCHANGE · US / THEM</span><small className="mono">FIRST BAN WINDOW</small></header>
+        <div className="draft-board-columns">
+          <article className="draft-board-card">
+            <header><span>OUR PRIORITY BANS</span><small className="mono">TOP 3 · EVIDENCE RANKED</small></header>
+            {strategyBoard.phaseOneBans.length
+              ? <ol className="draft-board-ban-list">{strategyBoard.phaseOneBans.map((entry) => <li key={entry.championId}>
+                <span className="draft-board-rank mono">#{entry.rank}</span>
+                <ScoutingPortrait championId={entry.championId} championById={championById} />
+                <span className="draft-board-row-copy"><strong className="draft-board-nowrap">{championById.get(entry.championId)?.name ?? `Champion ${entry.championId}`}</strong><small>{entry.reason}</small></span>
+                <span className="draft-board-tag mono">{entry.reasonTag}</span>
+              </li>)}</ol>
+              : <p className="empty-note">No opponent pick or balance evidence is available for a supported priority ban.</p>}
+          </article>
+          <article className="draft-board-card">
+            <header><span>EXPECTED ENEMY BANS AGAINST US</span><small className="mono">OUR PLAN B · SAME ROLE</small></header>
+            {strategyBoard.expectedEnemyBans.length
+              ? <ol className="draft-board-ban-list">{strategyBoard.expectedEnemyBans.map((entry) => <li key={entry.championId}>
+                <ScoutingPortrait championId={entry.championId} championById={championById} />
+                <span className="draft-board-row-copy"><strong className="draft-board-nowrap">{championById.get(entry.championId)?.name ?? `Champion ${entry.championId}`}</strong><small>{entry.count} recorded enemy bans · {entry.rate.toFixed(1)}% of indexed drafts</small>
+                  {entry.planBPivots.map((pivot) => <small className="draft-board-nowrap" key={pivot.role}>PLAN B · {pivot.role.toUpperCase()} · {pivot.championIds.map((id) => championById.get(id)?.name ?? id).join(' / ')}</small>)}
+                </span>
+                <span className="draft-board-tag mono">{entry.rate.toFixed(1)}%</span>
+              </li>)}</ol>
+              : <p className="empty-note">No repeat enemy ban pattern is indexed for this roster.</p>}
+          </article>
+        </div>
+      </section>
+
+      <section className="draft-board-phase" aria-label="Ban-adjusted opening blueprint">
+        <header className="draft-board-section-heading"><span>BAN-ADJUSTED OPENING BLUEPRINT · {strategyBoard.opening.slotLabel}</span><small className="mono">POST-BAN AVAILABILITY · BLIND SAFETY · COMPOSITION</small></header>
+        {strategyBoard.opening.options.length
+          ? <ol className="draft-board-opening-list">{strategyBoard.opening.options.map((option) => <li className="draft-board-opening-card" key={`${option.rank}:${option.picks.map(({ championId }) => championId).join(':')}`}>
+            <header><span className="draft-board-rank mono">#{option.rank} · {option.label}</span><strong className="mono">{option.score.toFixed(1)}%</strong></header>
+            <div className="draft-board-score-track" aria-label={`${option.score.toFixed(1)} percent recommendation score`}><i style={{ width: `${option.score.toFixed(1)}%` }} /></div>
+            <div className="draft-board-opening-picks">{option.picks.map((pick) => <div key={pick.championId}>
+              <ScoutingPortrait championId={pick.championId} championById={championById} className="draft-board-portrait" />
+              <span className="draft-board-row-copy"><strong className="draft-board-nowrap">{championById.get(pick.championId)?.name ?? `Champion ${pick.championId}`}</strong>
+                <small className="draft-board-nowrap">{pick.roles.length ? pick.roles.map((role) => role.toUpperCase()).join(' / ') : 'ROLE UNVERIFIED'} · {pick.blindSafe ? 'BLIND-SAFE' : 'COUNTER / RESOURCE'}</small>
+                <small className="draft-board-nowrap">{pick.contribution.contributionTag}</small>
+                {pick.matchupRipplePp !== 0 && <small className="draft-board-nowrap mono">PROJECTED MATCHUP RIPPLE · {pick.matchupRipplePp > 0 ? '+' : ''}{pick.matchupRipplePp.toFixed(1)} PP</small>}
+                {pick.systemExposurePp !== 0 && <small className="draft-board-nowrap mono">PROJECTED SYSTEM EXPOSURE · {pick.systemExposurePp > 0 ? '+' : ''}{pick.systemExposurePp.toFixed(1)} PP · PICK/ROLE PROXY, NOT ITEM PURCHASE DATA</small>}
+                {pick.teamPoolFitPp !== 0 && <small className="draft-board-nowrap mono">PROJECTED TEAM-POOL FIT · {pick.teamPoolFitPp > 0 ? '+' : ''}{pick.teamPoolFitPp.toFixed(1)} PP</small>}</span>
+              <span className="draft-board-tag mono">{pick.availabilityPercent.toFixed(1)}% AVAILABLE</span>
+            </div>)}</div>
+            <p className="draft-board-composition-tag">{option.compositionTag}</p>
+          </li>)}</ol>
+          : <p className="empty-note">No mapped team-pick or patch-meta candidates are available for this opening.</p>}
+      </section>
+
+      <section className="draft-board-phase" aria-label="Phase 2 pivot and last-pick counter matrix">
+        <header className="draft-board-section-heading"><span>PHASE 2 PIVOT &amp; LAST-PICK COUNTER MATRIX · {effectiveSide === 'blue' ? 'B4–B5' : 'R4–R5'}</span><small className="mono">ENEMY EARLY BLINDS · PREDICTED PHASE 2 BANS</small></header>
+        <div className="draft-board-columns">
+          <article className="draft-board-card">
+            <header><span>OUR SAME-ROLE COMFORT COUNTERS</span><small className="mono">TOP → SUPPORT</small></header>
+            {strategyBoard.phaseTwo.counters.length
+              ? <ol className="draft-board-counter-list">{strategyBoard.phaseTwo.counters.map((entry) => <li key={`${entry.role}:${entry.enemyChampionId}`}>
+                <span className="draft-board-role mono">{entry.role.toUpperCase()}</span>
+                <ScoutingPortrait championId={entry.enemyChampionId} championById={championById} />
+                <span className="draft-board-row-copy"><strong>{championById.get(entry.counterChampionId)?.name ?? `Champion ${entry.counterChampionId}`}</strong><small>{entry.contributionTag} · {entry.comfortPicks} team comfort picks</small></span>
+                <b className="draft-board-edge mono">{entry.edgePp > 0 ? '+' : ''}{entry.edgePp.toFixed(1)}% EDGE</b>
+              </li>)}</ol>
+              : <p className="empty-note">No role-attributed enemy early picks are available for a counter matrix.</p>}
+          </article>
+          <article className="draft-board-card">
+            <header><span>PREDICTED ENEMY PHASE 2 BANS</span><small className="mono">TURNS 13–16</small></header>
+            {strategyBoard.phaseTwo.predictedEnemyBans.length
+              ? <ol className="draft-board-ban-list">{strategyBoard.phaseTwo.predictedEnemyBans.map((entry) => <li key={entry.championId}>
+                <ScoutingPortrait championId={entry.championId} championById={championById} />
+                <span className="draft-board-row-copy"><strong className="draft-board-nowrap">{championById.get(entry.championId)?.name ?? `Champion ${entry.championId}`}</strong><small>{entry.count} recorded Phase 2 bans</small></span>
+                <span className="draft-board-tag mono">{entry.rate.toFixed(1)}%</span>
+              </li>)}</ol>
+              : <p className="empty-note">No indexed Phase 2 ban pattern is available.</p>}
+          </article>
+        </div>
+      </section>
+
       <p className="data-caveat">Set the opening plan from recorded player pools, patch strength, same-role results, and objective history. Confirm the call against the live draft.</p>
 
       <section className="draft-approach-threat" aria-label="Key opponent threat">
@@ -611,7 +1140,7 @@ function DraftApproachContent(props: CoachContentProps) {
             {approach.pickOrderSwingPoints.length === 0 ? <p className="empty-note">Pick-position history is unavailable for this opponent.</p>
               : <ul className="draft-approach-list">{approach.pickOrderSwingPoints.map((entry) => <li key={entry.championId}>
                 <ScoutingPortrait championId={entry.championId} championById={championById} />
-                <span><strong>{championById.get(entry.championId)?.name}</strong><small>Average pick {entry.averagePickSlot.toFixed(1)} of 10</small></span><b className="mono">{entry.count}</b>
+                <span><strong>{championById.get(entry.championId)?.name}</strong><small>Average team pick {entry.averagePickSlot.toFixed(1)} of 5</small></span><b className="mono">{entry.count}</b>
               </li>)}</ul>}
             <h3>Contested pick history</h3>
             {approach.contestedPicks.length === 0 ? <p className="empty-note">No shared high-frequency picks are recorded for these teams.</p>
@@ -647,7 +1176,7 @@ function DraftApproachContent(props: CoachContentProps) {
             {approach.earlyPicks.length === 0 ? <p className="empty-note">No early-pick slot evidence is available.</p>
               : <ul className="draft-approach-list">{approach.earlyPicks.map((entry) => <li key={entry.championId}>
                 <ScoutingPortrait championId={entry.championId} championById={championById} />
-                <span><strong>{championById.get(entry.championId)?.name}</strong><small>Average slot {entry.averagePickSlot.toFixed(1)} of 10</small></span><b className="mono">{entry.count}</b>
+                <span><strong>{championById.get(entry.championId)?.name}</strong><small>Average team slot {entry.averagePickSlot.toFixed(1)} of 5</small></span><b className="mono">{entry.count}</b>
               </li>)}</ul>}
             <h3>Multi-role flex options</h3>
             {renderChampionRows(approach.flexOptions, 'No frequently recorded multi-role picks are identified in the team profile.')}
@@ -662,6 +1191,122 @@ function DraftApproachContent(props: CoachContentProps) {
           </section>
         </div>
       </details>
+    </div>
+  );
+}
+
+function DraftApproachContent(props: CoachContentProps) {
+  const { championById, gridTeamIds, insights, selectedPatch, state, teams } = props;
+  const coachingSide = state.userSide;
+  const opponentSide = opposingSide(coachingSide);
+  const coachedTeam = teams[coachingSide];
+  const opponentTeam = teams[opponentSide];
+  const board = useMemo(() => buildDraftApproachBoard({
+    index: insights?.draftTurnIndex,
+    selectedPatch,
+    ourTeamId: gridTeamIds[coachingSide],
+    opponentTeamId: gridTeamIds[opponentSide],
+    ourTeamName: coachedTeam.name,
+    opponentTeamName: opponentTeam.name,
+    coachingSide,
+    ourRegion: coachedTeam.region,
+    opponentRegion: opponentTeam.region,
+    teamProfiles: insights?.teams,
+    championById,
+    patchBalanceFeed: PATCH_BALANCE_FEED,
+  }), [championById, coachedTeam.name, coachedTeam.region, coachingSide, gridTeamIds, insights?.draftTurnIndex, insights?.teams, opponentSide, opponentTeam.name, opponentTeam.region, selectedPatch]);
+  const championName = (championId: number) => championById.get(championId)?.name ?? 'Champion unavailable';
+  const names = (championIds: readonly number[], empty: string) => championIds.length
+    ? championIds.map(championName).join(', ')
+    : empty;
+  const sideLabel = coachingSide === 'blue' ? 'Blue Side' : 'Red Side';
+  const patchLabel = formatPatchLabel(board.sample.selectedPatch);
+  const lanePairText = (teamName: string, entries: typeof board.ourDuoEvidence) => entries.slice(0, 2).map((entry) => {
+    const pairNames = entry.championIds.map(championName).join(' + ');
+    return `${teamName}'s ${entry.lanePair} pair ${pairNames} was co-picked in ${entry.games.toFixed(0)} completed games, with a sample-shrunk win rate of ${(entry.winRate * 100).toFixed(1)}%.`;
+  });
+  const lanePairNotes = [
+    ...lanePairText(coachedTeam.name, board.ourDuoEvidence),
+    ...lanePairText(opponentTeam.name, board.opponentDuoEvidence),
+  ];
+
+  return (
+    <div className="coach-page draft-approach-page draft-approach-briefing">
+      <header className="briefing-summary" aria-label="Pre-draft summary">
+        <div className="briefing-summary-copy">
+          <span className="eyebrow mono">Pre-draft summary</span>
+          <h1>{coachedTeam.name} vs. {opponentTeam.name}</h1>
+          <p className="tabular-nums">Prepare for {opponentTeam.name} as {coachedTeam.name}. This briefing uses {board.sample.selectedPatchGames} confirmed indexed professional games on patch <span className="mono tabular-nums">{patchLabel}</span>.</p>
+        </div>
+        <span className={`briefing-side-badge ${coachingSide}`} aria-label={`Selected side: ${sideLabel}`}>{sideLabel}</span>
+        {board.sample.selectedPatchGames === 0 && <aside className="briefing-new-patch-watch">
+          <strong>New-patch watch</strong>
+          <span>No professional games are indexed on patch <span className="mono tabular-nums">{patchLabel}</span>{board.sample.baselinePatch ? <> yet; <span className="mono tabular-nums">{formatPatchLabel(board.sample.baselinePatch)}</span> is the latest populated patch and only provides older context.</> : ' yet, so there is not enough confirmed patch data for a patch-specific read.'}</span>
+        </aside>}
+      </header>
+
+      <section className="briefing-section briefing-ban-priority" aria-label="Phase 1 ban priority">
+        <header className="briefing-section-heading"><div><span className="eyebrow mono">Phase 1 ban priority</span><h2>Three targets for the opening ban window</h2></div><span className="briefing-side-badge subtle">Based on recorded picks</span></header>
+        {board.phaseOneBans.length
+          ? <ol className="briefing-ban-list">{board.phaseOneBans.map((ban) => <li key={ban.championId}>
+            <span className="briefing-rank mono tabular-nums">{ban.rank}</span>
+            <ScoutingPortrait championId={ban.championId} championById={championById} className="briefing-portrait" />
+            <div><strong>{championName(ban.championId)}</strong><p>{ban.reason}</p></div>
+          </li>)}</ol>
+          : <p className="briefing-empty">There are not enough confirmed opponent picks yet to name three priority bans.</p>}
+      </section>
+
+      <section className="briefing-section" aria-label="What stands out and roster edge">
+        <header className="briefing-section-heading"><div><span className="eyebrow mono">What stands out</span><h2>Opponent habits and your roster edge</h2></div><span className="briefing-side-badge subtle">{sideLabel}</span></header>
+        <ul className="briefing-callouts">{board.standouts.map((callout, index) => <li key={`${index}:${callout}`}><span className="briefing-callout-mark" aria-hidden="true">{String(index + 1).padStart(2, '0')}</span><p className="tabular-nums">{callout}</p></li>)}</ul>
+        <div className="briefing-duo-notes" aria-label="Confirmed duo evidence">
+          <strong>Confirmed lane pairings</strong>
+          {lanePairNotes.length
+            ? lanePairNotes.map((note) => <p className="tabular-nums" key={note}>{note}</p>)
+            : <p>No recurring Bot–Support or Mid–Jungle pairing meets the minimum completed-game threshold in indexed history.</p>}
+          <small>Co-picks and win rates describe indexed history; they do not establish that the pairing caused those results.</small>
+        </div>
+      </section>
+
+      <section className="briefing-section" aria-label="Opponent roster weaknesses and how to punish">
+        <header className="briefing-section-heading"><div><span className="eyebrow mono">Opponent roster weaknesses &amp; how to punish</span><h2>Read the lanes from Top through Support</h2></div></header>
+        <div className="briefing-role-grid">{board.roleBriefs.map((entry) => {
+          const roleLabel = entry.role.toUpperCase();
+          const laneSlot = coachingSide === 'red' ? 'R5' : 'B4/B5';
+          const matchupRead = entry.counter
+            ? `${championName(entry.counter.ownChampionId)} has a sample-damped +${entry.counter.edgePp.toFixed(1)} pp same-role edge into ${championName(entry.counter.opponentChampionId)} across ${entry.counter.outcomeGames} outcomes. Keep ${laneSlot} available to answer this lane.`
+            : entry.pressure
+              ? `${championName(entry.pressure.opponentChampionId)} has a sample-damped ${entry.pressure.edgePp.toFixed(1)} pp edge into your ${championName(entry.pressure.ownChampionId)} across ${entry.pressure.outcomeGames} outcomes. Avoid forcing that matchup and keep another ${entry.role} option open.`
+              : `No same-role weakness is confirmed by enough completed outcomes. Use ${coachingSide === 'blue' ? 'B1 to secure a proven comfort' : 'R5 to respond once the matchup is visible'} rather than assuming an edge.`;
+          return <article className="briefing-role-card" key={entry.role}>
+            <span className="briefing-role-badge mono whitespace-nowrap">{roleLabel}</span>
+            <div><h3>{entry.role} comfort</h3>
+              <p className="tabular-nums">{entry.comfortPicks.length
+                ? entry.comfortPicks.map((pick) => `${championName(pick.championId)} (${pick.picks} recorded ${pick.picks === 1 ? 'pick' : 'picks'})`).join(' · ')
+                : 'No confirmed role-attributed comfort pick in this sample.'}</p>
+              <p className="briefing-role-read tabular-nums">{matchupRead}</p>
+            </div>
+          </article>;
+        })}</div>
+        <p className="briefing-lane-coupling">Bot and Support are one lane decision: check both role cards together before committing to a pairing. Mid and Jungle links are secondary and appear only when recorded pair history supports them.</p>
+      </section>
+
+      <section className="briefing-section" aria-label="Draft game plans">
+        <header className="briefing-section-heading"><div><span className="eyebrow mono">Draft game plans</span><h2>Three ways to enter the draft</h2></div><span className="briefing-side-badge subtle">No live-draft controls</span></header>
+        <div className="briefing-plan-grid">{board.gamePlans.map((plan, index) => <article className="briefing-plan-card" key={plan.title}>
+          <header><span className="briefing-plan-index mono tabular-nums">Plan {index + 1}</span><span className={`briefing-side-badge ${coachingSide}`}>{plan.sideLabel}</span></header>
+          <h3>{plan.title.replace(/^Plan \d+: /, '')}</h3>
+          <dl>
+            <div><dt>Phase 1 bans</dt><dd className="tabular-nums">{names(plan.phaseOneBanChampionIds, 'No confirmed ban target yet.')}</dd></div>
+            <div><dt>Priority picks</dt><dd>{names(plan.priorityPickChampionIds, 'No mapped team comfort pick is available yet.')}</dd></div>
+            <div><dt>Phase 2 targets</dt><dd className="tabular-nums">{plan.phaseTwoTargets.length
+              ? plan.phaseTwoTargets.map((target) => `${target.role}: ${championName(target.ownChampionId)} into ${championName(target.opponentChampionId)} (${target.edgePp > 0 ? '+' : ''}${target.edgePp.toFixed(1)} pp, ${target.outcomeGames} outcomes)`).join('; ')
+              : 'No same-role counter target clears the evidence threshold yet.'}</dd></div>
+          </dl>
+          <p className="briefing-plan-rationale tabular-nums">{plan.rationale}</p>
+        </article>)}</div>
+      </section>
+      <p className="briefing-footnote">All tendencies and matchup notes come from indexed professional drafts and recorded outcomes. Small samples are described as uncertain; no draft result is guaranteed.</p>
     </div>
   );
 }
@@ -689,6 +1334,37 @@ function ScoutingPortrait({
   return <img className={className} src={getChampionIconUrl(champion)} alt="" title={champion.name} />;
 }
 
+function scoutRosterLane(player: ActiveRosterPlayer): string | null {
+  const rawRole = player.role
+    ?? (player as { position?: unknown }).position
+    ?? (player as { lane?: unknown }).lane;
+  const direct = typeof rawRole === 'string' ? normalizeDraftRole(rawRole) : null;
+  if (direct) return direct;
+  // Live verified-lane lookup (single-lane profile, else single manual
+  // override) covers insights built before those maps were populated.
+  const singleLane = (roles: readonly string[]): string | null => {
+    const lanes = new Set(roles.flatMap((role) => {
+      const normalized = normalizeDraftRole(role);
+      return normalized ? [normalized] : [];
+    }));
+    return lanes.size === 1 ? [...lanes][0] : null;
+  };
+  return singleLane(gridDataService.getPlayerProfileRoles(player.playerId))
+    ?? singleLane(gridDataService.getPlayerManualRoles(player.playerId));
+}
+
+function ScoutRosterPlayer({ player, lane: resolvedLane }: { player: ActiveRosterPlayer; lane?: string | null }) {
+  const lane = resolvedLane ?? scoutRosterLane(player);
+  return (
+    <span className="scouting-roster-player">
+      <span className="scouting-roster-copy">
+        <strong>{player.playerName}</strong>
+        <small>{lane ? lane.toUpperCase() : 'ROLE UNASSIGNED'}</small>
+      </span>
+    </span>
+  );
+}
+
 function ScoutingRankCard({
   title,
   action,
@@ -697,6 +1373,7 @@ function ScoutingRankCard({
   roleFilter = 'All Roles',
   onRoleFilterChange,
   observedRoleGames,
+  roleGamesByGame,
 }: {
   title: string;
   action: 'pick' | 'ban';
@@ -705,44 +1382,88 @@ function ScoutingRankCard({
   roleFilter?: string;
   onRoleFilterChange?: (role: string) => void;
   observedRoleGames?: Record<number, Record<string, number>>;
+  roleGamesByGame?: Record<string, Record<number, Record<string, number>>>;
 }) {
   const entries = action === 'pick' ? brief.topPicks : brief.topBans;
-  const roleSortedPicks = action === 'pick'
-    ? selectScoutingPicksByRole(entries, {
-      filter: roleFilter,
-      championRolesById: new Map([...championById.values()].map((champion) => [champion.id, champion.roles])),
-      observedRoleGamesByChampion: observedRoleGames,
+  // Restrict lane tallies to this brief's game slice so filtered counts and
+  // rates share the slice denominator (never all-time games over window drafts).
+  // Contract: an absent or empty per-game map means no slice tallies are
+  // available, so attribution falls back to the aggregate championRoleGames.
+  // A populated map restricts attribution to brief.gameIds even when the
+  // overlap is zero (genuinely no attributed appearances in the slice).
+  // Ban attribution (Option A): a ban has no playing player, so a banned
+  // champion's candidate lanes are (1) lanes this team's players have played
+  // it in at the active slice/aggregate precedence, else (2) its normalized
+  // catalog roles, else (3) unassigned. Membership/filtering only — ban
+  // counts and rates always stay the window ban counts from the brief.
+  const sliceLaneGamesByChampion = restrictLaneGamesToSlice(roleGamesByGame, brief.gameIds);
+  const roleSortedEntries = selectScoutingPicksByRole(entries, {
+    filter: roleFilter,
+    observedRoleGamesByChampion: observedRoleGames,
+    laneGamesInSliceByChampion: sliceLaneGamesByChampion,
+    sortFilteredByCount: action === 'ban',
+    // Catalog is the last tier (sentinel games 0) for champions with no
+    // observed lanes at either precedence level; counts/rates stay
+    // window-bound below.
+    useCatalogFallback: true,
+    catalogRolesByChampion: new Map([...championById.values()].map((champion) => [champion.id, champion.roles])),
+  });
+  // Picks in a single-role view display that lane's own slice appearances;
+  // bans keep their window ban count/rate (lane tallies only place them).
+  // Catalog-attributed picks (all lane games sentinel 0) keep their window
+  // pick count/rate, so filtered rates stay slice-bound and <= 100%.
+  const isFiltered = roleFilter !== 'All Roles';
+  const displayPicks = action === 'pick'
+    ? roleSortedEntries.map((entry) => {
+      if (!isFiltered) return entry.pick;
+      if (entry.resolvedRoles.length > 0 && entry.resolvedRoles.every(({ games }) => games === 0)) return entry.pick;
+      const laneGames = entry.resolvedRoles.find(({ role }) => role === roleFilter)?.games ?? 0;
+      return { ...entry.pick, count: laneGames, rate: brief.totalDrafts > 0 ? laneGames / brief.totalDrafts * 100 : 0 };
     })
-    : [];
+    : roleSortedEntries.map((entry) => entry.pick);
   const displayEntries = catalogueScoutingPicks(
-    action === 'pick' ? roleSortedPicks.map((entry) => entry.pick) : entries,
+    displayPicks,
     new Map([...championById.values()].map((champion) => [champion.id, champion.name])),
   );
-  const resolvedRoleByChampion = new Map(roleSortedPicks.map((entry) => [entry.pick.championId, entry.resolvedRole]));
+  const resolvedRolesByChampion = new Map(roleSortedEntries.map((entry) => [entry.pick.championId, entry.resolvedRoles]));
   const roleLabelFor = (championId: number) => {
-    const role = resolvedRoleByChampion.get(championId);
-    return role ? (role === 'Bot' ? 'ADC/BOT' : role.toUpperCase()) : 'ROLE NOT RECORDED';
+    const roles = resolvedRolesByChampion.get(championId);
+    if (!roles?.length) return 'ROLE NOT RECORDED';
+    // In a single-lane view the badge names only that lane (BOT for Bot) —
+    // the count/rate beside it are that lane's slice appearances for picks,
+    // or the window ban count for bans. All Roles shows every lane observed.
+    if (isFiltered) {
+      return roles.some(({ role }) => role === roleFilter)
+        ? roleFilter.toUpperCase()
+        : 'ROLE NOT RECORDED';
+    }
+    return roles.map(({ role }) => role.toUpperCase()).join(' / ');
   };
-  const maximumRate = Math.max(...displayEntries.map((entry) => entry.rate), 1);
-  const podium = [1, 0, 2].flatMap((index) => displayEntries[index] ? [{ entry: displayEntries[index], rank: index + 1 }] : []);
+  // Explicit podium mapping over the descending-sorted entries: #1 center,
+  // #2 left, #3 right (DOM order below); #4+ render as list rows after it.
+  const podium = [
+    { entry: displayEntries[1], rank: 2 },
+    { entry: displayEntries[0], rank: 1 },
+    { entry: displayEntries[2], rank: 3 },
+  ].filter((slot): slot is { entry: (typeof displayEntries)[number]; rank: number } => slot.entry !== undefined);
   const emptyCopy = brief.status === 'ready'
     ? `No ${action} actions are recorded in this window.`
     : scoutingStatusCopy(brief.status, brief.teamId);
-  const filteredEmptyCopy = `No ${roleFilter === 'Bot' ? 'ADC/BOT' : roleFilter.toUpperCase()} picks in this MAP SIDE / DATA WINDOW slice.`;
+  const filteredEmptyCopy = `No ${roleFilter.toUpperCase()} ${action}s in this MAP SIDE / DATA WINDOW slice.`;
   return (
     <section className={`scouting-card scouting-rank-card ${action === 'ban' ? 'is-ban' : 'is-pick'}`}>
       <header className="scouting-card-header"><span>{title}</span><small>RATE · COUNT</small></header>
-      {action === 'pick' && onRoleFilterChange && (
-        <div className="scouting-role-filter" role="group" aria-label="Filter top picks by role">
+      {onRoleFilterChange && (
+        <div className="scouting-role-filter" role="group" aria-label={`Filter top ${action}s by role`}>
           {(['All Roles', ...DRAFT_ROLES] as const).map((role) => (
-            <button key={role} type="button" aria-pressed={roleFilter === role} className={roleFilter === role ? 'scouting-filter is-active' : 'scouting-filter'} onClick={() => onRoleFilterChange(role)}>{role === 'Bot' ? 'ADC/BOT' : role === 'All Roles' ? 'All Roles' : role.toUpperCase()}</button>
+            <button key={role} type="button" aria-pressed={roleFilter === role} className={roleFilter === role ? 'scouting-filter is-active' : 'scouting-filter'} onClick={() => onRoleFilterChange(role)}>{role === 'All Roles' ? 'All Roles' : role.toUpperCase()}</button>
           ))}
         </div>
       )}
       {entries.length === 0
         ? <p className="scouting-empty">{emptyCopy}</p>
         : displayEntries.length === 0
-          ? <p className="scouting-empty">{action === 'pick' && roleFilter !== 'All Roles' ? filteredEmptyCopy : emptyCopy}</p>
+          ? <p className="scouting-empty">{roleFilter !== 'All Roles' ? filteredEmptyCopy : emptyCopy}</p>
           : <>
           <div className="scouting-podium">
             {podium.map(({ entry, rank }) => {
@@ -758,7 +1479,7 @@ function ScoutingRankCard({
                     <ScoutingPortrait championId={entry.championId} championById={championById} className="scouting-podium-icon" />
                   </div>
                   <strong title={champion.name}>{champion.name}</strong>
-                  {action === 'pick' && <small>{roleLabelFor(entry.championId)}</small>}
+                  <small>{roleLabelFor(entry.championId)}</small>
                   <b className="mono">{entry.rate.toFixed(1)}%</b>
                   <small>{entry.count} {action}{entry.count === 1 ? '' : 's'}</small>
                 </article>
@@ -775,8 +1496,7 @@ function ScoutingRankCard({
                     <span className="scouting-rank mono">#{index + 4}</span>
                     <ScoutingPortrait championId={entry.championId} championById={championById} />
                     <strong title={champion.name}>{champion.name}</strong>
-                    {action === 'pick' && <small>{roleLabelFor(entry.championId)}</small>}
-                    <span className="scouting-rate-bar"><i style={{ width: `${entry.rate / maximumRate * 100}%` }} /></span>
+                    <span className="scouting-rate-bar"><i style={{ width: `${Math.max(0, Math.min(100, entry.rate))}%` }} /></span>
                     <b className="mono">{entry.rate.toFixed(1)}%</b>
                     <small>{entry.count}</small>
                   </li>
@@ -793,45 +1513,74 @@ function ScoutingTrendCard({
   brief,
   championById,
   direction,
+  observedRoleGames,
+  roleGamesByGame,
 }: {
   brief: TeamScoutingBrief;
   championById: Map<number, Champion>;
   direction: 'up' | 'down';
+  observedRoleGames?: Record<number, Record<string, number>>;
+  roleGamesByGame?: Record<string, Record<number, Record<string, number>>>;
 }) {
+  const [roleFilter, setRoleFilter] = useState<string>('All Roles');
   const trends = brief.trends;
   const isRising = direction === 'up';
   const entries = isRising ? trends.rising : trends.falling;
-  const leader = entries[0];
+  // Same fallback chain as bans for lane membership only: slice observed
+  // lanes -> aggregate observed lanes -> catalog -> unassigned. Rates and
+  // pp deltas come untouched from the brief's picks-only trend computation.
+  const sliceLaneGamesByChampion = restrictLaneGamesToSlice(roleGamesByGame, brief.gameIds);
+  const catalogRolesByChampion = new Map([...championById.values()].map((champion) => [champion.id, champion.roles]));
+  const candidateRolesByChampion = new Map(entries.map((entry) => [entry.championId, resolveCandidateRoles(entry.championId, {
+    observedRoleGamesByChampion: observedRoleGames,
+    laneGamesInSliceByChampion: sliceLaneGamesByChampion,
+    catalogRolesByChampion,
+    useCatalogFallback: true,
+  })]));
+  const visibleEntries = filterTrendEntriesByRole(entries, roleFilter, candidateRolesByChampion);
+  const isFiltered = roleFilter !== 'All Roles';
+  const leader = visibleEntries[0];
   const leaderChampion = leader ? championById.get(leader.championId) : undefined;
   const callout = leaderChampion && leader
-    ? `${leaderChampion.name} ${isRising ? 'climbed' : 'fell'} the most, from ${leader.beforeRate.toFixed(1)}% in ${trends.beforeLabel} to ${leader.afterRate.toFixed(1)}% in ${trends.afterLabel}.`
-    : `No ${isRising ? 'rising' : 'falling'} champion presence change is available in this comparison.`;
+    ? `${leaderChampion.name}'s pick priority ${isRising ? 'rose' : 'fell'} the most, from ${leader.beforeRate.toFixed(1)}% pick rate in ${trends.beforeLabel} to ${leader.afterRate.toFixed(1)}% in ${trends.afterLabel}.`
+    : `No ${isRising ? 'rising' : 'declining'} pick-priority change is available in this comparison.`;
+  const roleLabelFor = (championId: number) => {
+    const roles = candidateRolesByChampion.get(championId);
+    if (!roles?.length) return 'ROLE NOT RECORDED';
+    if (isFiltered) return roleFilter.toUpperCase();
+    return roles.map(({ role }) => role.toUpperCase()).join(' / ');
+  };
 
   return (
     <section className={`scouting-card scouting-trend-card trend-${direction}`}>
       <header className="scouting-card-header">
-        <span>{isRising ? 'RISING' : 'FALLING'}</span>
-        <button
-          className="scouting-info"
-          type="button"
-          title="Presence is the share of indexed team drafts containing a pick. Percentage-point changes are descriptive, not selection probabilities."
-          aria-label={`About ${isRising ? 'rising' : 'falling'} pick presence`}
-        >i</button>
+        <span>{isRising ? 'RISING PICK PRIORITY' : 'DECLINING PICK PRIORITY'}</span>
         <small>{trends.beforeLabel} → {trends.afterLabel}</small>
       </header>
+      <div className="scouting-role-filter" role="group" aria-label={`Filter ${isRising ? 'rising' : 'declining'} pick priority by role`}>
+        {(['All Roles', ...DRAFT_ROLES] as const).map((role) => (
+          <button key={role} type="button" aria-pressed={roleFilter === role} className={roleFilter === role ? 'scouting-filter is-active' : 'scouting-filter'} onClick={() => setRoleFilter(role)}>{role === 'All Roles' ? 'All Roles' : role.toUpperCase()}</button>
+        ))}
+      </div>
       {trends.status !== 'ready'
         ? <div className="scouting-trend-notice">
           <strong>{trends.status === 'limited' ? 'LOW SAMPLE' : 'COMPARISON UNAVAILABLE'}</strong>
           <p>{trends.note || scoutingStatusCopy(brief.status, brief.teamId)}</p>
-          {trends.beforeDrafts + trends.afterDrafts > 0 && <small>{trends.beforeDrafts} prior · {trends.afterDrafts} recent drafts</small>}
+          {trends.beforeDrafts + trends.afterDrafts > 0 && <small>{trends.comparisonMode === 'patch'
+            ? `${trends.beforeDrafts} prior-patch · ${trends.afterDrafts} latest-patch drafts`
+            : trends.comparisonMode === 'year' || trends.comparisonMode === 'event'
+              ? `${trends.beforeDrafts} prior · ${trends.afterDrafts} selected drafts`
+              : `${trends.beforeDrafts} prior · ${trends.afterDrafts} recent drafts`}</small>}
         </div>
         : <>
           <p className="scouting-card-callout">{callout}</p>
           {trends.note && <p className="scouting-trend-window-note">{trends.note}</p>}
           {entries.length === 0
-            ? <p className="scouting-empty">No champion changed presence in this direction.</p>
-            : <div className="scouting-trend-list">
-              {entries.map((entry) => {
+            ? <p className="scouting-empty">No champion changed pick priority in this direction.</p>
+            : visibleEntries.length === 0
+              ? <p className="scouting-empty">No {roleFilter.toUpperCase()} pick-priority change in this comparison.</p>
+              : <div className="scouting-trend-list">
+              {visibleEntries.map((entry) => {
                 const champion = championById.get(entry.championId);
                 if (!champion) return null;
                 const beforePosition = Math.max(0, Math.min(100, entry.beforeRate));
@@ -842,9 +1591,10 @@ function ScoutingTrendCard({
                   <div className="scouting-trend-row" key={entry.championId}>
                     <ScoutingPortrait championId={entry.championId} championById={championById} />
                     <strong title={champion.name}>{champion.name}</strong>
+                    <small className="scouting-trend-role">{roleLabelFor(entry.championId)}</small>
                     <b className="scouting-trend-delta mono">{entry.deltaPp > 0 ? '+' : ''}{entry.deltaPp.toFixed(1)} pp</b>
                     <span className="scouting-trend-values mono">{entry.beforeRate.toFixed(1)}% → {entry.afterRate.toFixed(1)}%</span>
-                    <div className="scouting-trend-track" aria-label={`${entry.beforeRate.toFixed(1)} percent to ${entry.afterRate.toFixed(1)} percent presence`}>
+                    <div className="scouting-trend-track" aria-label={`${entry.beforeRate.toFixed(1)} percent to ${entry.afterRate.toFixed(1)} percent pick rate`}>
                       <i style={{ left: `${lineStart}%`, width: `${lineWidth}%` }} />
                       <span className="previous" style={{ left: `${beforePosition}%` }} />
                       <span className="current" style={{ left: `${afterPosition}%` }} />
@@ -853,7 +1603,9 @@ function ScoutingTrendCard({
                 );
               })}
             </div>}
-          <p className="scouting-card-footnote">{trends.beforeDrafts} prior · {trends.afterDrafts} recent drafts; presence delta in percentage points.</p>
+          <p className="scouting-card-footnote">{trends.comparisonMode && trends.comparisonMode !== 'games'
+            ? `${trends.beforeDrafts} ${trends.beforeLabel} · ${trends.afterDrafts} ${trends.afterLabel} drafts; pick-rate delta in percentage points.`
+            : `${trends.beforeDrafts} prior · ${trends.afterDrafts} recent drafts; pick-rate delta in percentage points.`}</p>
         </>}
     </section>
   );
@@ -865,37 +1617,62 @@ function ScoutingTimingCard({
   brief,
   championById,
   direction,
+  observedRoleGames,
+  roleGamesByGame,
 }: {
   title: string;
   entries: TeamScoutingBrief['priorityPicks'];
   brief: TeamScoutingBrief;
   championById: Map<number, Champion>;
   direction: 'early' | 'late';
+  observedRoleGames?: Record<number, Record<string, number>>;
+  roleGamesByGame?: Record<string, Record<number, Record<string, number>>>;
 }) {
-  const leader = entries[0];
+  const [roleFilter, setRoleFilter] = useState<string>('All Roles');
+  const isFiltered = roleFilter !== 'All Roles';
+  const sliceLaneGamesByChampion = restrictLaneGamesToSlice(roleGamesByGame, brief.gameIds);
+  const catalogRolesByChampion = new Map([...championById.values()].map((entry) => [entry.id, entry.roles]));
+  const candidateRolesFor = (championId: number) => resolveCandidateRoles(championId, {
+    observedRoleGamesByChampion: observedRoleGames,
+    laneGamesInSliceByChampion: sliceLaneGamesByChampion,
+    catalogRolesByChampion,
+    useCatalogFallback: true,
+  });
+  const visibleEntries = isFiltered
+    ? entries.filter((entry) => candidateRolesFor(entry.championId).some(({ role }) => role === roleFilter))
+    : entries;
+  const leader = visibleEntries[0];
   const champion = leader ? championById.get(leader.championId) : undefined;
   const callout = champion && leader
-    ? `${champion.name} goes ${direction === 'early' ? 'earliest' : 'latest'}, on average as pick ${leader.averagePickSlot.toFixed(1)} of 10.`
+    ? `${champion.name} goes ${direction === 'early' ? 'earliest' : 'latest'}, on average as team pick ${leader.averagePickSlot.toFixed(1)} of 5.`
     : `No repeat-pick timing meets the sample threshold for ${title.toLowerCase()}.`;
+  const showPatch = brief.window === 'all-patches';
   return (
     <section className={`scouting-card scouting-timing-card timing-${direction}`}>
       <header className="scouting-card-header"><span>{title}</span><small>AVERAGE PICK SLOT</small></header>
+      <div className="scouting-role-filter" role="group" aria-label={`Filter ${title.toLowerCase()} by role`}>
+        {(['All Roles', ...DRAFT_ROLES] as const).map((role) => (
+          <button key={role} type="button" aria-pressed={roleFilter === role} className={roleFilter === role ? 'scouting-filter is-active' : 'scouting-filter'} onClick={() => setRoleFilter(role)}>{role === 'All Roles' ? 'All Roles' : role.toUpperCase()}</button>
+        ))}
+      </div>
       <p className="scouting-card-callout">{callout}</p>
-      <div className="scouting-track-labels mono"><span>1ST PICK</span><span>10TH PICK</span></div>
+      <div className="scouting-track-labels mono"><span>1ST PICK</span><span>5TH PICK</span></div>
       {entries.length === 0
         ? <p className="scouting-empty">{brief.status === 'ready'
           ? 'No champion meets the repeat-pick sample threshold in this window.'
           : scoutingStatusCopy(brief.status, brief.teamId)}</p>
-        : <div className="scouting-timing-list">
-          {entries.slice(0, 5).map((entry) => {
+        : visibleEntries.length === 0
+          ? <p className="scouting-empty">No {roleFilter.toUpperCase()} repeat picks in this window.</p>
+          : <div className="scouting-timing-list">
+          {visibleEntries.slice(0, 5).map((entry) => {
             const timingChampion = championById.get(entry.championId);
             if (!timingChampion) return null;
-            const position = Math.max(0, Math.min(100, (entry.averagePickSlot - 1) / 9 * 100));
+            const position = Math.max(0, Math.min(100, (entry.averagePickSlot - 1) / 4 * 100));
             return (
               <div className="scouting-timing-row" key={entry.championId}>
                 <ScoutingPortrait championId={entry.championId} championById={championById} />
-                <strong title={timingChampion.name}>{timingChampion.name}</strong>
-                <div className="scouting-timing-track" aria-label={`Average pick ${entry.averagePickSlot.toFixed(1)} of 10`}>
+                <strong title={timingChampion.name}>{timingChampion.name}{showPatch && entry.patch ? <span className="scouting-timing-patch">{` · ${formatPatchLabel(entry.patch)}`}</span> : null}</strong>
+                <div className="scouting-timing-track" aria-label={`Average team pick ${entry.averagePickSlot.toFixed(1)} of 5`}>
                   <i style={{ left: `${position}%` }} />
                 </div>
                 <b className="mono">PICK {entry.averagePickSlot.toFixed(1)}</b>
@@ -903,7 +1680,7 @@ function ScoutingTimingCard({
             );
           })}
         </div>}
-      <p className="scouting-card-footnote">Includes champions picked at least twice in this window. These are observed historical slots, not a forecast.</p>
+      <p className="scouting-card-footnote">Includes champions picked in this window.</p>
     </section>
   );
 }
@@ -926,7 +1703,6 @@ function ScoutingPairCard({
     .filter((name): name is string => !!name);
   const leader = entries[0];
   const leaderNames = leader ? renderPairName(leader.championIds) : [];
-  const maximumRate = Math.max(...entries.map((entry) => entry.rate), 1);
   const emptyCopy = totalDrafts === 0
     ? 'No indexed drafts are available for this team and filter.'
     : 'No pair observations are available in this window.';
@@ -959,24 +1735,24 @@ function ScoutingPairCard({
                     {entry.championIds.map((id) => <ScoutingPortrait key={id} championId={id} championById={championById} />)}
                   </span>
                   <strong title={renderPairName(entry.championIds).join(' + ')}>{renderPairName(entry.championIds).join(' + ') || 'Champion unavailable'}</strong>
-                  <span className="scouting-pair-rate-bar"><i style={{ width: `${entry.rate / maximumRate * 100}%` }} /></span>
+                  <span className="scouting-pair-rate-bar"><i style={{ width: `${Math.max(0, Math.min(100, entry.rate))}%` }} /></span>
                   <b className="mono">{entry.rate.toFixed(1)}%</b>
                 </li>
               ))}
             </ol>
           )}
         </>}
-      {leader && <p className="scouting-card-footnote">{backToBack ? 'These are consecutive picks for this team within one pick phase; intervening opponent picks do not break the pair.' : 'Both champions were picked by this team in the same indexed game.'} Rates use indexed team drafts as the denominator.</p>}
+      {leader && <p className="scouting-card-footnote">{backToBack ? 'These are consecutive picks for this team within one pick phase; intervening opponent picks do not break the pair.' : 'Both champions were picked by this team in the same indexed game.'}</p>}
     </section>
   );
 }
 
 function LiveContent(props: CoachContentProps) {
-  const { state, game, decision, scenarios, teams, insights, gridTeamIds, canLockRecommendation, policySnapshotStatus, onLock, championById, lineups } = props;
+  const { state, game, decision, scenarios, teams, insights, gridTeamIds, canLockRecommendation, policySnapshotStatus, onLock, championById, lineups, selectedPatch } = props;
   const liveApproach = useMemo(
     () => makeDraftApproachContext(props).approach,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [championById, gridTeamIds, insights, lineups, state.userSide, teams],
+    [championById, gridTeamIds, insights, lineups, selectedPatch, state.userSide, teams],
   );
   const [previewMode, setPreviewMode] = useState(false);
   const [previewChampionId, setPreviewChampionId] = useState<number | null>(null);
@@ -1012,10 +1788,12 @@ function LiveContent(props: CoachContentProps) {
   const opponentGridTeamId = gridTeamIds[opponent];
   const opponentChampionRoleGames = opponentGridTeamId ? insights?.teams[opponentGridTeamId]?.championRoleGames : undefined;
   const opponentFlexAlerts = state.picks[opponent].flatMap((pick) => {
+    // Flex means the opponent's players have actually played this champion
+    // in multiple lanes; catalog roles alone never raise an alert.
     const observed = opponentChampionRoleGames?.[pick.championId];
     const roles = observed
       ? Object.entries(observed).filter(([, games]) => games > 0).sort((left, right) => right[1] - left[1]).map(([role]) => role)
-      : [...(championById.get(pick.championId)?.roles ?? [])];
+      : [];
     return roles.length > 1 ? [{ championId: pick.championId, roles }] : [];
   });
   const livePreview = previewChampionId !== null
@@ -1247,6 +2025,7 @@ function LiveContent(props: CoachContentProps) {
           : selectedScenario && selectedScenario.evidence.length > 0
             ? <ul className="contribution-list">{selectedScenario.evidence.map((text, evidenceIndex) => <li key={`${selectedChampion?.id}:${evidenceIndex}`}><span>{selectedChampion?.name}: {text}</span></li>)}</ul>
             : <p className="empty-note">No supporting contributions are available{selectedChampion ? ` for ${selectedChampion.name}` : ''}.</p>}
+        <p className="empty-note">Contribution values are heuristic ranking points, not win or pick probabilities.</p>
         <div className="stability-note"><span className="eyebrow mono">ALTERNATIVE STABILITY</span><strong>{decision.stability.label.toUpperCase()}</strong></div>
       </motion.section>
       {decision.banIntent && (() => {
@@ -1262,10 +2041,10 @@ function LiveContent(props: CoachContentProps) {
 }
 
 function ReviewContent(props: CoachContentProps) {
-  const { state, game, championById, teams, reviewContext, gridTeamIds, insights, lineups } = props;
+  const { state, game, championById, teams, reviewContext, gridTeamIds, insights, lineups, selectedPatch } = props;
   const reviewApproach = useMemo(
     () => makeDraftApproachContext(props).approach,
-    [championById, gridTeamIds, insights, lineups, state.userSide, teams],
+    [championById, gridTeamIds, insights, lineups, selectedPatch, state.userSide, teams],
   );
   if (reviewContext) {
     const recordedActions = [...(reviewContext.gameMetadata?.draftActions ?? [])]

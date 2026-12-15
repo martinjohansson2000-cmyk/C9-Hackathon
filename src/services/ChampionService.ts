@@ -1,8 +1,8 @@
 import type { Champion } from '../types/Champion';
 import type { SyntheticEvent } from 'react';
+import { readPatchLaunchCache } from './patchLaunchUpdater.ts';
 
 const DEFAULT_DDRAGON_VERSION = '16.19.1';
-const DDRAGON_VERSIONS_URL = 'https://ddragon.leagueoflegends.com/api/versions.json';
 const ICON_ALIASES: Record<string, string> = {
   'Aurelion Sol': 'AurelionSol',
   "Bel'Veth": 'Belveth',
@@ -28,7 +28,14 @@ const ICON_ALIASES: Record<string, string> = {
   "K'Sante": 'KSante',
 };
 
-let ddragonVersion = DEFAULT_DDRAGON_VERSION;
+let ddragonVersion = readPatchLaunchCache()?.ddragonVersion ?? DEFAULT_DDRAGON_VERSION;
+
+/** Update portrait assets after the launch-time version catalog refreshes. */
+export function updateDataDragonVersion(version: string | undefined): void {
+  if (!version || !/^\d{1,2}\.\d+\.\d+(?:\.\d+)*$/.test(version) || version === ddragonVersion) return;
+  ddragonVersion = version;
+  imageCache.clear();
+}
 
 export function getDataDragonVersion(): string {
   return ddragonVersion;
@@ -98,18 +105,6 @@ export class ChampionService {
         throw new Error('Failed to load champions data');
       }
       this.data = await response.json();
-      try {
-        const versionsResponse = await fetch(DDRAGON_VERSIONS_URL, { signal: AbortSignal.timeout(2500) });
-        if (versionsResponse.ok) {
-          const versions = await versionsResponse.json() as string[];
-          if (versions[0]) {
-            ddragonVersion = versions[0];
-            imageCache.clear();
-          }
-        }
-      } catch {
-        // Keep the bundled fallback version when the version service is unavailable.
-      }
       return this.data;
     } catch (error) {
       console.error('Error loading champions:', error);

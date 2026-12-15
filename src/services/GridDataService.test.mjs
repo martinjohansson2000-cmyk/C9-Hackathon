@@ -390,7 +390,7 @@ test('international replay bundles load in the hub replay viewer path', async ()
   }
 });
 
-test('verified player-profile roles attach to hub lineups without entering per-game scouting aggregates', async () => {
+test('verified player-profile roles attach to hub lineups and fill verified lanes without rewriting match records', async () => {
   const originalFetch = globalThis.fetch;
   const data = {
     ...fixtures,
@@ -432,8 +432,109 @@ test('verified player-profile roles attach to hub lineups without entering per-g
 
     const insights = await service.getDraftInsights(champions);
     const activeTwo = insights.rosterIntelligence.teams['team-1'].activeRoster.find(({ playerId }) => playerId === 'player-2');
-    assert.equal(activeTwo?.role, null, 'profile roles never enter per-game roster intelligence');
+    assert.equal(activeTwo?.role, 'Mid', 'single-lane profile role fills the active roster lane when the row has no explicit role (profile precedence over manual)');
+    assert.deepEqual(insights.teams['team-1'].championRoleGames[99], { Top: 1 }, 'the shared game occurrence stays attributed once, to the explicit CSV lane');
     assert.deepEqual(insights.rosterIntelligence.playersById['player-2'].rolesPlayed, {}, 'no lane history is fabricated from profile registration data');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('champion role games attribute appearances to the playing player verified lane, never catalog roles', async () => {
+  const originalFetch = globalThis.fetch;
+  const header = 'title,series_id,game_id,game_number,team_id,team_name,side,player_id,player_name,character_id,character_name,participation_status';
+  const data = {
+    ...fixtures,
+    'games.csv': [
+      'title,series_id,game_id,riot_match_id,game_number,map,patch,started_at,finished,winner_team_id,team1_id,team1_name,team1_side,team1_score,team2_id,team2_name,team2_side,team2_score',
+      'lol,series-1,game-1,KR_1,1,Summoner Rift,16.23,2026-01-01T10:00:00Z,True,team-1,team-1,Team One,blue,1,team-2,Team Two,red,0',
+      'lol,series-1,game-2,KR_2,2,Summoner Rift,16.23,2026-01-02T10:00:00Z,True,team-1,team-1,Team One,blue,1,team-2,Team Two,red,0',
+      'lol,series-1,game-3,KR_3,3,Summoner Rift,16.23,2026-01-03T10:00:00Z,True,team-1,team-1,Team One,blue,1,team-2,Team Two,red,0',
+      'lol,series-1,game-4,KR_4,4,Summoner Rift,16.23,2026-01-04T10:00:00Z,True,team-1,team-1,Team One,blue,1,team-2,Team Two,red,0',
+    ].join('\n'),
+    'rosters.csv': [
+      header,
+      'lol,series-1,game-1,1,team-1,Team One,blue,player-1,Player One,grid-champion,Test Champion,active',
+      'lol,series-1,game-2,2,team-1,Team One,blue,player-2,Player Two,grid-champion,Test Champion,active',
+      'lol,series-1,game-3,3,team-1,Team One,blue,player-3,Player Three,grid-champion,Test Champion,active',
+      'lol,series-1,game-4,4,team-1,Team One,blue,player-4,Player Four,grid-champion,Test Champion,active',
+    ].join('\n'),
+    'player-roles.csv': [
+      'player_id,nickname,roles,team_id,source',
+      'player-1,Player One,jungle,team-1,grid-central-player-profile',
+      'player-2,Player Two,mid;top,team-1,grid-central-player-profile',
+      'player-4,Player Four,mid,team-1,grid-central-player-profile',
+    ].join('\n'),
+    'player-roles-manual.csv': [
+      'playerId,playerName,role,source,verifiedAt',
+      'player-3,Player Three,support,leaguepedia-position,2026-12-13',
+      'player-4,Player Four,support,leaguepedia-position,2026-12-13',
+    ].join('\n'),
+  };
+  globalThis.fetch = async (input) => {
+    const file = Object.keys(data).find((name) => String(input).endsWith(name));
+    return file ? new Response(data[file], { status: 200 }) : new Response('', { status: 404 });
+  };
+
+  try {
+    const service = new GridDataService();
+    await service.loadMetadata(champions);
+    const insights = await service.getDraftInsights(champions);
+    assert.deepEqual(
+      insights.teams['team-1'].championRoleGames[99],
+      { Jungle: 1, Support: 1, Mid: 1 },
+      'single-lane profile, manual-only, and profile-over-manual players attribute their games; the multi-lane profile player stays unattributed',
+    );
+    assert.deepEqual(insights.teams['team-1'].championRoleGamesByGame['game-1'][99], { Jungle: 1 }, 'per-game tallies keep each appearance attributable to its slice game');
+    assert.deepEqual(insights.teams['team-1'].championRoleGamesByGame['game-3'][99], { Support: 1 });
+    assert.deepEqual(insights.teams['team-1'].championRoleGamesByGame['game-4'][99], { Mid: 1 }, 'profile precedence over manual is preserved per game');
+    assert.equal(insights.teams['team-1'].championRoleGamesByGame['game-2'], undefined, 'the multi-lane profile player contributes no per-game lane');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('conflicting rows for one game appearance cannot double-attribute a champion to two lanes', async () => {
+  const originalFetch = globalThis.fetch;
+  const data = {
+    ...fixtures,
+    'games.csv': [
+      'title,series_id,game_id,riot_match_id,game_number,map,patch,started_at,finished,winner_team_id,team1_id,team1_name,team1_side,team1_score,team2_id,team2_name,team2_side,team2_score',
+      'lol,series-1,game-1,KR_1,1,Summoner Rift,16.23,2026-01-01T10:00:00Z,True,team-1,team-1,Team One,blue,1,team-2,Team Two,red,0',
+      'lol,series-1,game-2,KR_2,2,Summoner Rift,16.23,2026-01-02T10:00:00Z,True,team-1,team-1,Team One,blue,1,team-2,Team Two,red,0',
+    ].join('\n'),
+    'rosters.csv': [
+      'title,series_id,game_id,game_number,team_id,team_name,side,player_id,player_name,character_id,character_name,participation_status,role',
+      // Same game+champion: explicit Top row first, profile-Mid row second.
+      'lol,series-1,game-1,1,team-1,Team One,blue,player-a,Player A,grid-champion,Test Champion,active,Top',
+      'lol,series-1,game-1,1,team-1,Team One,blue,player-b,Player B,grid-champion,Test Champion,active,',
+      // No CSV roles: profile-Jungle row first, manual-Support row second.
+      'lol,series-1,game-2,2,team-1,Team One,blue,player-c,Player C,grid-champion,Test Champion,active,',
+      'lol,series-1,game-2,2,team-1,Team One,blue,player-d,Player D,grid-champion,Test Champion,active,',
+    ].join('\n'),
+    'player-roles.csv': [
+      'player_id,nickname,roles,team_id,source',
+      'player-b,Player B,mid,team-1,grid-central-player-profile',
+      'player-c,Player C,jungle,team-1,grid-central-player-profile',
+    ].join('\n'),
+    'player-roles-manual.csv': [
+      'playerId,playerName,role,source,verifiedAt',
+      'player-d,Player D,support,leaguepedia-position,2026-12-13',
+    ].join('\n'),
+  };
+  globalThis.fetch = async (input) => {
+    const file = Object.keys(data).find((name) => String(input).endsWith(name));
+    return file ? new Response(data[file], { status: 200 }) : new Response('', { status: 404 });
+  };
+
+  try {
+    const service = new GridDataService();
+    await service.loadMetadata(champions);
+    const insights = await service.getDraftInsights(champions);
+    const profile = insights.teams['team-1'];
+    assert.deepEqual(profile.championRoleGames[99], { Top: 1, Jungle: 1 }, 'each game occurrence is attributed to exactly one lane: explicit CSV role wins game 1, first player-resolved row wins game 2');
+    assert.deepEqual(profile.championRoleGamesByGame['game-1'][99], { Top: 1 });
+    assert.deepEqual(profile.championRoleGamesByGame['game-2'][99], { Jungle: 1 });
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -595,6 +696,25 @@ test('GRID insights keep legacy v3 pick-index data usable while scouting refresh
     const insights = await new GridDataService().getDraftInsights(champions);
     assert.equal(insights.draftTurnIndex.version, 3);
     assert.equal(insights.draftTurnIndex.scoutingGames, undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('GRID insights accept the v5 turn index and preserve recorded winnerTeamId values', async () => {
+  const originalFetch = globalThis.fetch;
+  const v5Index = { ...JSON.parse(fixtures['draft-turn-index.json']), version: 5 };
+  const data = { ...fixtures, 'draft-turn-index.json': JSON.stringify(v5Index) };
+  globalThis.fetch = async (input) => {
+    const file = Object.keys(data).find((name) => String(input).endsWith(name));
+    return file ? new Response(data[file], { status: 200 }) : new Response('', { status: 404 });
+  };
+
+  try {
+    const insights = await new GridDataService().getDraftInsights(champions);
+    assert.equal(insights.draftTurnIndex.version, 5);
+    assert.equal(insights.draftTurnIndex.objectiveGames[0].winnerTeamId, 'team-1', 'v5 objective-game winnerTeamId survives loading');
+    assert.equal(insights.macroGames[0].winnerTeamId, 'team-1', 'derived macro game keeps the recorded winner');
   } finally {
     globalThis.fetch = originalFetch;
   }

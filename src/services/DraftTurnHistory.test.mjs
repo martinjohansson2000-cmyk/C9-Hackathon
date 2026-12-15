@@ -71,6 +71,9 @@ test('turn index v5 validates scouting chronology and retains v3/v4 compatibilit
   assert.equal(isDraftTurnHistoryIndex(index), true);
   assert.equal(isDraftTurnHistoryIndex({ ...index, version: 4 }), true);
   assert.equal(isDraftTurnHistoryIndex({ ...index, version: 3, scoutingGames: undefined }), true);
+  assert.equal(isDraftTurnHistoryIndex({ ...index, version: 5, scoutingGames: [{ ...scoutingGame, winnerTeamId: 'team-a' }] }), true, 'v5 persists scouting winnerTeamId');
+  assert.equal(isDraftTurnHistoryIndex({ ...index, version: 5, scoutingGames: [{ ...scoutingGame, winnerTeamId: '' }] }), false, 'a present v5 winnerTeamId must be non-empty');
+  assert.equal(isDraftTurnHistoryIndex({ ...index, version: 5, scoutingGames: [{ ...scoutingGame, winnerTeamId: undefined }] }), true, 'winnerTeamId stays optional for v3/v4-era payloads served as v5');
   assert.equal(isDraftTurnHistoryIndex({ ...index, scoutingGames: undefined }), false);
   assert.equal(isDraftTurnHistoryIndex({ ...index, version: 2 }), false);
   assert.equal(isDraftTurnHistoryIndex({ ...index, objectiveGames: undefined }), false);

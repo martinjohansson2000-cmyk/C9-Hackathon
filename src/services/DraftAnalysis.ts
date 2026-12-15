@@ -21,6 +21,8 @@ export interface TeamDraftProfile {
   championOutcomes?: Record<number, ChampionOutcomeRecord>;
   recentChampionOutcomes?: Record<number, SideRecord>;
   championRoleGames?: Record<number, Record<string, number>>;
+  /** Per-game slice of championRoleGames (gameId -> championId -> lane -> games) for window-restricted scouting tallies. */
+  championRoleGamesByGame?: Record<string, Record<number, Record<string, number>>>;
   playerChampionPicks: Record<string, Record<number, number>>;
   weightedChampionPicks?: Record<number, number>;
   weightedPlayerChampionPicks?: Record<string, Record<number, number>>;

@@ -109,12 +109,13 @@ function toDraftActions(gameState, championIds) {
   })).sort((left, right) => left.sequenceNumber - right.sequenceNumber);
 }
 
-export function toDraftScoutingGame(game, actions) {
+export function toDraftScoutingGame(game, actions, event) {
   let pickSlot = 0;
   return {
     seriesId: String(game.seriesId || game.series_id || ''),
     gameId: String(game.gameId || game.game_id || ''),
     gameNumber: Number(game.gameNumber || game.game_number),
+    ...(event ? { event: String(event) } : {}),
     ...(game.patch ? { patch: String(game.patch) } : {}),
     ...(game.startedAt || game.started_at ? { startedAt: String(game.startedAt || game.started_at) } : {}),
     ...(game.winnerTeamId || game.winner_team_id ? { winnerTeamId: String(game.winnerTeamId || game.winner_team_id) } : {}),
@@ -341,7 +342,7 @@ export async function buildDraftTurnIndex({ cacheOnly = false, skipPickCache = f
         continue;
       }
       addPickTurns(turns, game, actions, patchesByRecency, generatedAt, pickMetricRows);
-      scoutingGames.push(toDraftScoutingGame(game, actions));
+      scoutingGames.push(toDraftScoutingGame(game, actions, series.event));
       audit.indexedGames += 1;
     }
   }

@@ -306,6 +306,21 @@ test('optional model priors are excluded from simulated opponent and future bran
   assert.ok(ranking.every((candidate) => !candidate.scoreContributions.some(({ id }) => id === 'optional-onnx-model')));
 });
 
+test('optional model priors never enter ban rankings', () => {
+  const service = new DraftStateService();
+  service.startDraft();
+  const state = service.getState();
+  assert.equal(state.phase, 'ban');
+  const ranking = rankDraftCandidates({
+    state,
+    champions,
+    optionalModelScores: { source: 'test model output', scoresByChampion: { 1: 1, 2: 1, 3: 1 } },
+  });
+
+  assert.ok(ranking.length > 0);
+  assert.ok(ranking.every((candidate) => !candidate.scoreContributions.some(({ id }) => id === 'optional-onnx-model')), 'ban scores stay on the transparent heuristic components only');
+});
+
 test('ban player-pool evidence is empirical-Bayes shrunk by its supporting sample size', () => {
   const service = new DraftStateService();
   service.startDraft();

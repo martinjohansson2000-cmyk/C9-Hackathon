@@ -206,9 +206,16 @@ interface DraftApproachInput {
   championById: ReadonlyMap<number, Champion>;
 }
 
-function picksFromWindow(entries: ScoutingChampionRate[], championById: ReadonlyMap<number, Champion>): DraftApproachChampion[] {
+function picksFromWindow(
+  entries: ScoutingChampionRate[],
+  championById: ReadonlyMap<number, Champion>,
+  profile: TeamDraftProfile | undefined,
+  gameIds?: readonly string[],
+): DraftApproachChampion[] {
+  // Roles are the lanes this team's players have actually played the
+  // champion in (player-derived tallies only); catalog roles never fill in.
   return entries
-    .map(({ championId, count }) => ({ championId, count, roles: championById.get(championId)?.roles ?? [] }))
+    .map(({ championId, count }) => ({ championId, count, roles: observedRoleGames(profile, championId, gameIds).map(({ role }) => role) }))
     .filter((entry) => entry.count > 0 && championById.has(entry.championId))
     .sort((left, right) => right.count - left.count || left.championId - right.championId);
 }
@@ -333,12 +340,33 @@ function normalizedRoles(roles: readonly string[]): string[] {
   return [...new Set(normalized)];
 }
 
-function observedRoleGames(profile: TeamDraftProfile | undefined, championId: number): Array<{ role: string; games: number }> {
-  const counts = profile?.championRoleGames?.[championId] ?? {};
+function observedRoleGames(
+  profile: TeamDraftProfile | undefined,
+  championId: number,
+  gameIds?: readonly string[],
+): Array<{ role: string; games: number }> {
+  // Restrict to the brief's game slice when per-game tallies are available,
+  // so window-scoped reads (role pools, denials) never borrow lanes or
+  // counts from outside the window being displayed.
+  const byGame = profile?.championRoleGamesByGame;
+  const counts: Record<string, number> = {};
+  // Contract: absent/empty per-game tallies fall back to the aggregate
+  // championRoleGames; a populated map restricts to the slice games even
+  // when the overlap is zero (genuinely unassigned in this window).
+  if (byGame && Object.keys(byGame).length > 0 && gameIds?.length) {
+    for (const gameId of gameIds) {
+      for (const [role, games] of Object.entries(byGame[gameId]?.[championId] ?? {})) {
+        counts[role] = (counts[role] ?? 0) + games;
+      }
+    }
+  } else {
+    Object.assign(counts, profile?.championRoleGames?.[championId] ?? {});
+  }
   return DRAFT_ROLES.flatMap((role) => {
     const games = counts[role] ?? 0;
     return games > 0 ? [{ role, games }] : [];
-  });
+  }).sort((left, right) => right.games - left.games
+    || DRAFT_ROLES.indexOf(left.role as typeof DRAFT_ROLES[number]) - DRAFT_ROLES.indexOf(right.role as typeof DRAFT_ROLES[number]));
 }
 
 function matchupSummary(matrix: PatchMatchupMatrix | undefined, ownChampionId: number, opponentChampionId: number, role: string): NonNullable<DraftApproachBanPriority['conditionalMatchup']> | undefined {
@@ -731,7 +759,7 @@ function buildActionPlan(input: DraftApproachInput, values: {
   const makePriorityLock = (entry: DraftApproachChampion): DraftApproachPriorityLock => {
     const champion = championById.get(entry.championId);
     const timing = timingByChampion.get(entry.championId);
-    const roleGames = observedRoleGames(coachedTeamProfile, entry.championId);
+    const roleGames = observedRoleGames(coachedTeamProfile, entry.championId, input.coachedTeamBrief.gameIds);
     const roles = roleGames.map(({ role }) => role);
     const outcome = coachedTeamProfile?.championOutcomes?.[entry.championId];
     const teamWinRate = outcome && outcome.weightedGames > 0
@@ -739,7 +767,7 @@ function buildActionPlan(input: DraftApproachInput, values: {
       : outcome && outcome.games > 0 ? outcome.wins / outcome.games : null;
     const patch = patchByChampion[entry.championId];
     const recommendedPhase = timing
-      ? `Historical average pick ${timing.averagePickSlot.toFixed(1)} / 10 (${timing.count}G)`
+      ? `Historical average team pick ${timing.averagePickSlot.toFixed(1)} / 5 (${timing.count}G)`
       : 'Early pick from the selected team pool';
     const roleLine = roleGames.length > 1
       ? `Flex ${champion?.name ?? 'this champion'} across ${roleGames.map(({ role, games }) => `${role} (${games}G)`).join(' and ')}`
@@ -752,7 +780,7 @@ function buildActionPlan(input: DraftApproachInput, values: {
       : `${coachedName}: ${(teamWinRate * 100).toFixed(1)}% recency-weighted WR · ${outcome!.wins}/${outcome!.games} raw games`;
     const proofMetrics = [
       teamLine,
-      timing ? `Average pick ${timing.averagePickSlot.toFixed(1)} / 10 (${timing.count}G)` : `${entry.count} picks · ${coachedTeamBrief.totalDrafts} selected-window drafts`,
+      timing ? `Average team pick ${timing.averagePickSlot.toFixed(1)} / 5 (${timing.count}G)` : `${entry.count} picks · ${coachedTeamBrief.totalDrafts} selected-window drafts`,
       patchLine ?? (roleGames.length ? roleGames.map(({ role, games }) => `${role} ${games}G`).join(' · ') : `${coachedName}: patch strength unavailable`),
     ].slice(0, 3);
     const sampleSize = outcome?.games ?? timing?.count ?? coachedTeamBrief.totalDrafts;
@@ -859,8 +887,8 @@ function buildActionPlan(input: DraftApproachInput, values: {
 
 export function buildDraftApproach(input: DraftApproachInput): DraftApproachResult {
   const { opponentBrief, coachedTeamBrief, opponentProfile, coachedTeamProfile, championById } = input;
-  const opponentPicks = picksFromWindow(opponentBrief.topPicks, championById);
-  const ownPicks = picksFromWindow(coachedTeamBrief.topPicks, championById);
+  const opponentPicks = picksFromWindow(opponentBrief.topPicks, championById, opponentProfile, opponentBrief.gameIds);
+  const ownPicks = picksFromWindow(coachedTeamBrief.topPicks, championById, coachedTeamProfile, coachedTeamBrief.gameIds);
   const ownPickById = new Map(ownPicks.map((entry) => [entry.championId, entry]));
   const contestedPicks = opponentPicks.flatMap((opponent) => {
     const own = ownPickById.get(opponent.championId);
@@ -876,7 +904,7 @@ export function buildDraftApproach(input: DraftApproachInput): DraftApproachResu
   const earlyPicks = [...coachedTeamBrief.priorityPicks].sort((left, right) => left.averagePickSlot - right.averagePickSlot || right.count - left.count).slice(0, 5);
   const priorityPicks = ownPicks.slice(0, 6).map((entry) => ({
     ...entry,
-    roles: observedRoleGames(coachedTeamProfile, entry.championId).map(({ role }) => role),
+    roles: observedRoleGames(coachedTeamProfile, entry.championId, coachedTeamBrief.gameIds).map(({ role }) => role),
   }));
   const flexOptions = priorityPicks.filter((entry) => entry.roles.length > 1).slice(0, 6);
   const comfortBanTargets = comfortTargets(opponentProfile, input.opponentRoster, input.opponentPlayerHistory, championById);
@@ -884,7 +912,7 @@ export function buildDraftApproach(input: DraftApproachInput): DraftApproachResu
   const phaseOneBanPressure = banPressureByPhase(input.opponentScoutingGames ?? [], opponentBrief.teamId, 1, 6, championById);
   const phaseTwoBanPressure = banPressureByPhase(input.opponentScoutingGames ?? [], opponentBrief.teamId, 13, 16, championById);
   const keyDenials = mappedRates(opponentBrief.topPicks, championById).slice(0, 6)
-    .map((entry) => ({ championId: entry.championId, count: entry.count, roles: championById.get(entry.championId)?.roles ?? [] }));
+    .map((entry) => ({ championId: entry.championId, count: entry.count, roles: observedRoleGames(opponentProfile, entry.championId, opponentBrief.gameIds).map(({ role }) => role) }));
   const recurringDuos = opponentBrief.commonDuos.filter((pair) => pair.championIds.every((id) => championById.has(id))).slice(0, 5);
   const opponentRoleEligibility = roleEligibility(opponentPicks);
   const coachedRoleEligibility = roleEligibility(ownPicks);
@@ -909,8 +937,8 @@ export function buildDraftApproach(input: DraftApproachInput): DraftApproachResu
     banLeader && `recorded ban pressure includes ${championById.get(banLeader.championId)?.name} (${banLeader.count} bans)`,
     phaseOneLeader && `Phase 1 ban history includes ${championById.get(phaseOneLeader.championId)?.name} in ${phaseOneLeader.count} of ${phaseOneBanPressure.indexedDrafts} drafts`,
     phaseTwoLeader && `Phase 2 ban history includes ${championById.get(phaseTwoLeader.championId)?.name} in ${phaseTwoLeader.count} of ${phaseTwoBanPressure.indexedDrafts} drafts`,
-    earlyOpponentPick && `early pick history centers on ${championById.get(earlyOpponentPick.championId)?.name} at pick ${earlyOpponentPick.averagePickSlot.toFixed(1)} of 10`,
-    lateOpponentPick && `late pick history includes ${championById.get(lateOpponentPick.championId)?.name} at pick ${lateOpponentPick.averagePickSlot.toFixed(1)} of 10`,
+    earlyOpponentPick && `early pick history centers on ${championById.get(earlyOpponentPick.championId)?.name} as team pick ${earlyOpponentPick.averagePickSlot.toFixed(1)} of 5`,
+    lateOpponentPick && `late pick history includes ${championById.get(lateOpponentPick.championId)?.name} as team pick ${lateOpponentPick.averagePickSlot.toFixed(1)} of 5`,
     sharedPriority && `both teams have recorded priority on ${championById.get(sharedPriority.championId)?.name}`,
   ].filter((entry): entry is string => Boolean(entry));
   const forecastSummary = opponentBrief.totalDrafts === 0

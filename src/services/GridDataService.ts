@@ -459,6 +459,7 @@ export class GridDataService {
                 championOutcomes: {},
                 recentChampionOutcomes: {},
                 championRoleGames: {},
+                championRoleGamesByGame: {},
                 playerChampionPicks: {},
                 weightedChampionPicks: {},
                 weightedPlayerChampionPicks: {},
@@ -529,12 +530,21 @@ export class GridDataService {
             rosterRows.push({ teamId, gameId, playerId, playerName, championId: champion.id, role });
             const resolvedRole = normalizeDraftRole(role);
             if (resolvedRole) {
-              const roleKey = `${teamId}:${gameId}:${champion.id}:${resolvedRole}`;
-              if (!championRoleGamesSeen.has(roleKey)) {
-                championRoleGamesSeen.add(roleKey);
+              // One occurrence = one (team, game, champion): the first
+              // attributed lane wins and later conflicting rows for the same
+              // occurrence are ignored, so a single game appearance can
+              // never be counted in two lanes.
+              const occurrenceKey = `${teamId}:${gameId}:${champion.id}`;
+              if (!championRoleGamesSeen.has(occurrenceKey)) {
+                championRoleGamesSeen.add(occurrenceKey);
                 const roles = profile.championRoleGames![champion.id] || {};
                 roles[resolvedRole] = (roles[resolvedRole] || 0) + 1;
                 profile.championRoleGames![champion.id] = roles;
+                const byGame = profile.championRoleGamesByGame![gameId] || {};
+                const gameRoles = byGame[champion.id] || {};
+                gameRoles[resolvedRole] = (gameRoles[resolvedRole] || 0) + 1;
+                byGame[champion.id] = gameRoles;
+                profile.championRoleGamesByGame![gameId] = byGame;
               }
             }
             if (game.winnerTeamId) {
@@ -556,11 +566,55 @@ export class GridDataService {
             championsByGame.set(gameId, gameTeams);
           }
 
+          // Verified player lanes (single-lane profile role, else single
+          // manual override): used both for active-roster role resolution
+          // and for player-derived champion lane tallies below. Multi-lane
+          // or unresolved players stay unattributed — champion catalog
+          // roles are never used as a fallback here.
+          const resolvedPlayerLane = (playerId: string): string | null => {
+            const singleLane = (roles: readonly string[] | undefined): string | null => {
+              const lanes = new Set((roles ?? []).flatMap((role) => {
+                const normalized = normalizeDraftRole(role);
+                return normalized ? [normalized] : [];
+              }));
+              return lanes.size === 1 ? [...lanes][0] : null;
+            };
+            return singleLane(this.profileRolesByPlayerId.get(playerId))
+              ?? singleLane(this.manualRolesByPlayerId.get(playerId));
+          };
+          const playerLaneByPlayerId = new Map<string, string>();
+          for (const playerId of new Set([...this.profileRolesByPlayerId.keys(), ...this.manualRolesByPlayerId.keys()])) {
+            const lane = resolvedPlayerLane(playerId);
+            if (lane) playerLaneByPlayerId.set(playerId, lane);
+          }
+
           const rosterIntelligence = buildRosterIntelligence(
             rosterHistoryRows,
             regionalFinishedGames,
             gameWeights,
+            playerLaneByPlayerId,
           );
+          for (const row of rosterRows) {
+            const profile = profiles[row.teamId];
+            if (!profile?.championRoleGames) continue;
+            const lane = normalizeDraftRole(row.role) ?? resolvedPlayerLane(row.playerId);
+            if (!lane) continue;
+            // Same occurrence key as the CSV-role pass: an occurrence already
+            // attributed there (explicit row role) keeps that lane, and
+            // conflicting later rows for the same game/champion are ignored.
+            const occurrenceKey = `${row.teamId}:${row.gameId}:${row.championId}`;
+            if (championRoleGamesSeen.has(occurrenceKey)) continue;
+            championRoleGamesSeen.add(occurrenceKey);
+            const roles = profile.championRoleGames[row.championId] || {};
+            roles[lane] = (roles[lane] || 0) + 1;
+            profile.championRoleGames[row.championId] = roles;
+            const byGameMap = profile.championRoleGamesByGame ??= {};
+            const byGame = byGameMap[row.gameId] || {};
+            const gameRoles = byGame[row.championId] || {};
+            gameRoles[lane] = (gameRoles[lane] || 0) + 1;
+            byGame[row.championId] = gameRoles;
+            byGameMap[row.gameId] = byGame;
+          }
 
           const recentGameIds = new Map<string, Set<string>>();
           for (const [teamId, games] of teamGameIds) {

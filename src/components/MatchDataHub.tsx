@@ -15,7 +15,7 @@ import { buildMatchHubCoachContext } from './matchHubCoachContext.ts';
 import { resolveHubDraftActions, type HubDraftActionSummary } from './hubDraftActionSummary.ts';
 
 export type { HubDraftActionSummary } from './hubDraftActionSummary.ts';
-import { formatPatchLabel } from '../core/patchMeta.ts';
+import { CURRENT_LIVE_PATCH, formatPatchLabel } from '../core/patchMeta.ts';
 import { ReplayStage } from './replay/ReplayStage.tsx';
 
 type LoadedReplayData = NonNullable<Awaited<ReturnType<typeof gridDataService.getReplayData>>>;
@@ -317,6 +317,7 @@ export function MatchDataHub({ series, games, champions, draftState, insights, l
         reviewContext={selectedGame ? { game: selectedGame, gameMetadata: selectedReplay?.gameMetadata } : undefined}
         teams={coachContext.teams}
         insights={insights}
+        selectedPatch={selectedGame?.patch || CURRENT_LIVE_PATCH}
         gridTeamIds={coachContext.gridTeamIds}
         lineups={coachContext.lineups}
         championById={championById}

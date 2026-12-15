@@ -2,15 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { COACH_TABS, getCoachTabGuidance, shouldAutoActivateLiveTab } from './coachTabGuidance.ts';
 
-test('Coach navigation puts Opponent first and preserves the Draft Approach tab', () => {
-  assert.deepEqual(COACH_TABS.map(({ id }) => id), ['opponent', 'approach', 'live', 'review']);
+test('Coach navigation places Patch Overview directly before Draft Approach', () => {
+  assert.deepEqual(COACH_TABS.map(({ id }) => id), ['opponent', 'patch-overview', 'approach', 'live', 'review']);
   assert.equal(COACH_TABS[0].label, 'OPPONENT');
-  assert.equal(COACH_TABS[1].label, 'DRAFT APPROACH');
+  assert.equal(COACH_TABS[1].label, 'PATCH OVERVIEW');
+  assert.equal(COACH_TABS[2].label, 'DRAFT APPROACH');
 });
 
 test('each tab explains how to unlock its content before teams are selected', () => {
   const readiness = { hasTeams: false, gameStatus: null, actionCount: 0 };
   assert.match(getCoachTabGuidance('opponent', readiness).message, /Choose Blue Side and Red Side/);
+  assert.equal(getCoachTabGuidance('patch-overview', readiness), null, 'patch meta is available without matchup teams');
   assert.match(getCoachTabGuidance('approach', readiness).message, /recorded draft history/);
   assert.match(getCoachTabGuidance('live', readiness).message, /start the draft.*opening ban/);
   assert.match(getCoachTabGuidance('review', readiness).message, /complete a draft game/);

@@ -102,6 +102,7 @@ test('builds deterministic forecast, comfort bans, contested picks, flex options
     coachedTeamBrief: brief({ teamId: 'own', topPicks: [{ championId: 2, count: 7, rate: 0.7 }, { championId: 3, count: 1, rate: 0.1 }], priorityPicks: [{ championId: 2, count: 7, rate: 0.7, averagePickSlot: 1.8 }] }),
     opponentProfile: {
       championPicks: { 1: 999, 2: 4 },
+      championRoleGames: { 1: { Mid: 3, Support: 1 } },
       playerChampionPicks: { 'player-1': { 1: 5, 2: 2 } },
       recentPlayerChampionPicks: { 'player-1': { 1: 2, 2: 1 } },
       recentPlayerGameCounts: { 'player-1': 2 },
@@ -140,9 +141,12 @@ test('builds deterministic forecast, comfort bans, contested picks, flex options
   assert.equal(approach.earlyPicks[0].averagePickSlot, 1.8);
   assert.ok(approach.flexOptions.some(({ championId }) => championId === 3));
   assert.equal(approach.keyDenials[0].championId, 1);
+  assert.deepEqual(approach.keyDenials[0].roles, ['Mid', 'Support'], 'denial roles come from who played the champion, never the Top catalog tag');
   assert.deepEqual(approach.roleEligibility.find(({ role }) => role === 'Mid'), {
     role: 'Mid', opponentChampionCount: 1, opponentPoolSize: 2, coachedChampionCount: 0, coachedPoolSize: 2,
   });
+  assert.equal(approach.roleEligibility.find(({ role }) => role === 'Support').opponentChampionCount, 1, 'the same champion also counts under Support from its Support-player games');
+  assert.equal(approach.roleEligibility.find(({ role }) => role === 'Top').opponentChampionCount, 0, 'catalog Top alone never attributes the champion to Top');
   assert.ok(approach.keyDraftRisks.some((risk) => /same-role matchup records/i.test(risk)));
   assert.equal(approach.counterEvidenceAvailable, false);
   assert.equal(approach.winConditionEvidenceAvailable, false);
@@ -152,6 +156,51 @@ test('builds deterministic forecast, comfort bans, contested picks, flex options
   assert.equal(approach.plan.banPriorities.length, 0, 'thin comfort counts do not become ban calls');
   assert.ok(approach.plan.priorityLocksAndFlex.length <= 3);
   assert.ok(approach.plan.banPriorities.length <= 3);
+});
+
+test('window-scoped reads restrict player lanes to the brief slice when per-game tallies exist', () => {
+  const approach = buildDraftApproach({
+    opponentBrief: brief({
+      teamId: 'red-team',
+      gameIds: ['g1', 'g2'],
+      topPicks: [{ championId: 1, count: 2, rate: 1 }],
+      topBans: [],
+      priorityPicks: [{ championId: 1, count: 2, rate: 1, averagePickSlot: 2 }],
+      savedForLast: [],
+      commonDuos: [],
+    }),
+    coachedTeamBrief: brief({ teamId: 'blue-team', topPicks: [], topBans: [], priorityPicks: [], savedForLast: [], commonDuos: [] }),
+    opponentProfile: {
+      championPicks: { 1: 11 },
+      championRoleGames: { 1: { Mid: 2, Top: 9 } },
+      championRoleGamesByGame: { g1: { 1: { Mid: 1 } }, g2: { 1: { Mid: 1 } }, 'g-outside': { 1: { Top: 9 } } },
+    },
+    championById: champions,
+  });
+
+  assert.deepEqual(approach.keyDenials[0].roles, ['Mid'], 'denial roles come only from in-slice player lanes');
+  assert.equal(approach.roleEligibility.find(({ role }) => role === 'Mid').opponentChampionCount, 1);
+  assert.equal(approach.roleEligibility.find(({ role }) => role === 'Top').opponentChampionCount, 0, 'nine all-time Top games outside the slice do not enter the window pool');
+
+  const aggregateOnly = buildDraftApproach({
+    opponentBrief: brief({
+      teamId: 'red-team',
+      gameIds: ['g1', 'g2'],
+      topPicks: [{ championId: 1, count: 2, rate: 1 }],
+      topBans: [],
+      priorityPicks: [{ championId: 1, count: 2, rate: 1, averagePickSlot: 2 }],
+      savedForLast: [],
+      commonDuos: [],
+    }),
+    coachedTeamBrief: brief({ teamId: 'blue-team', topPicks: [], topBans: [], priorityPicks: [], savedForLast: [], commonDuos: [] }),
+    opponentProfile: {
+      championPicks: { 1: 11 },
+      championRoleGames: { 1: { Mid: 2, Top: 9 } },
+      championRoleGamesByGame: {},
+    },
+    championById: champions,
+  });
+  assert.deepEqual(aggregateOnly.keyDenials[0].roles, ['Top', 'Mid'], 'an empty per-game map is treated as absent and falls back to aggregate tallies (games-descending)');
 });
 
 test('excludes departed players from comfort calls while carrying active-player history across teams', () => {

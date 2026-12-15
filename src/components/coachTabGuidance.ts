@@ -1,5 +1,6 @@
 export const COACH_TABS = [
   { id: 'opponent', label: 'OPPONENT' },
+  { id: 'patch-overview', label: 'PATCH OVERVIEW' },
   { id: 'approach', label: 'DRAFT APPROACH' },
   { id: 'live', label: 'LIVE DRAFT' },
   { id: 'review', label: 'REVIEW' },
@@ -28,6 +29,8 @@ export function shouldAutoActivateLiveTab(previousActive: boolean, nextActive: b
 }
 
 export function getCoachTabGuidance(tab: CoachSection, readiness: CoachTabReadiness): CoachTabGuidance | null {
+  if (tab === 'patch-overview') return null;
+
   if (!readiness.hasTeams) {
     if (tab === 'opponent') {
       return { title: 'Select both teams', message: 'Choose Blue Side and Red Side in setup to load opponent scouting.' };

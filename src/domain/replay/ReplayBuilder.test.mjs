@@ -77,7 +77,15 @@ test('merges partial entity updates while keeping inventory observations event-l
     id: 'blue',
     side: 'blue',
     totalMoneyEarned: 100,
-    objectives: [{ id: 'dragon-1', type: 'dragon' }],
+    objectives: [
+      { id: 'dragon-1', type: 'slayMountainDrake' },
+      { id: 'elder-1', type: 'slayElderDragon' },
+      { id: 'herald-1', type: 'slayRiftHerald' },
+      { id: 'grub-1', type: 'slayVoidGrub' },
+      { id: 'grub-2', type: 'slayVoidGrub' },
+      { id: 'atakhan-1', type: 'slayVoraciousAtakhan' },
+      { id: 'baron-1', type: 'slayBaron' },
+    ],
     players: [{
       id: 'player-1',
       name: 'Player One',
@@ -108,7 +116,7 @@ test('merges partial entity updates while keeping inventory observations event-l
   assert.equal(player.items[0].stashed, false);
   assert.equal(snapshot.observed, true);
   assert.equal(snapshot.inventoryCompleteness, 'partial');
-  assert.equal(snapshot.teams[0].objectives.dragons, 1);
+  assert.deepEqual(snapshot.teams[0].objectives, { dragons: 1, barons: 1, elders: 1, heralds: 1, voidGrubs: 2, atakhans: 1 }, 'drake variants, elders, Herald, Void Grubs, Atakhan, and Baron are counted separately');
   assert.equal(snapshot.teams[0].objectivesObserved, true);
 });
 

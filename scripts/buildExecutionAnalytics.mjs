@@ -234,7 +234,7 @@ const approachQuality = Object.fromEntries(Object.entries(expectedByApproach).ma
 const featureArtifact = {
   version: 1,
   scope: 'team-game outcome-shape features; no win outcome is used to define these features',
-  telemetryCoverage: 'Derived from replay snapshots with per-milestone observed flags and potentially stale stateAgeSeconds; inventory is partial. Objective features currently cover dragons and Baron, not Rift Herald, Void Grubs, or Atakhan.',
+  telemetryCoverage: 'Derived from replay snapshots with per-milestone observed flags and potentially stale stateAgeSeconds; inventory is partial. Snapshot objective counters cover dragons, elder dragons, Baron, Rift Herald, Void Grubs, and Atakhan where team objectives are observed.',
   featureDefinitions: {
     goldDiffN: 'team gold minus opposing team gold at N minutes',
     earlyTempo: 'goldDiff15 minus goldDiff10',
@@ -254,7 +254,7 @@ const executionArtifact = {
   scope: 'descriptive leave-one-game-out deviations from inferred app approach cohorts; not a coach-intent or causal execution score',
   roleAndTelemetryBasis: 'Uses retrospective inferred roles and observed replay telemetry; missing fields are excluded rather than interpreted as zero performance.',
   expectedProfileMethod: 'For each inferred app approach, estimate the mean outcome shape among other team-games matching its role-distinct champion-style jobs when the opponent does not match that same approach. The current game is excluded.',
-  qualityLimits: ['The archive does not record coach intent; approach membership is inferred from draft champions.', 'The existing approach profiles showed little separation from baseline, so a small gap does not mean poor execution.', 'Expected values include outcomes shaped by opponent, team strength, patch and side.', 'Role probabilities are not calibrated accuracy.', 'Herald is not tracked by the current replay objective model.'],
+  qualityLimits: ['The archive does not record coach intent; approach membership is inferred from draft champions.', 'The existing approach profiles showed little separation from baseline, so a small gap does not mean poor execution.', 'Expected values include outcomes shaped by opponent, team strength, patch and side.', 'Role probabilities are not calibrated accuracy.', 'Objective counters count observed team objectives only; categories absent from a snapshot are unrecorded, not zero.'],
   approachExpectedProfiles: approachQuality,
   teamGames: executionRows,
   rowCount: executionRows.length,

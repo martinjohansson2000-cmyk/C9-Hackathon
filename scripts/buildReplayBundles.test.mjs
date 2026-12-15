@@ -841,7 +841,7 @@ test('derives 10m and 15m checkpoints and preserves items, positions, tournament
             patch: '16.17',
             clock: { currentSeconds: 600 },
             teams: [
-              { id: 'blue-team', side: 'blue', kills: 4, netWorth: 18500, totalMoneyEarned: 19200, objectives: [{ id: 'd1', type: 'slayInfernalDrake' }], players: [{ id: 'p1', position: { x: 1000, y: 2000 }, inventory: { items: [{ id: '3031', name: 'Infinity Edge', slotIndex: 0 }] } }] },
+              { id: 'blue-team', side: 'blue', kills: 4, netWorth: 18500, totalMoneyEarned: 19200, objectives: [{ id: 'd1', type: 'slayInfernalDrake' }, { id: 'h1', type: 'slayRiftHerald' }, { id: 'g1', type: 'slayVoidGrub' }, { id: 'a1', type: 'slayVoraciousAtakhan' }], players: [{ id: 'p1', position: { x: 1000, y: 2000 }, inventory: { items: [{ id: '3031', name: 'Infinity Edge', slotIndex: 0 }] } }] },
               { id: 'red-team', side: 'red', kills: 2, netWorth: 16200, totalMoneyEarned: 16800, players: [{ id: 'p2', position: { x: 11000, y: 12000 } }] },
             ],
           }],
@@ -881,6 +881,16 @@ test('derives 10m and 15m checkpoints and preserves items, positions, tournament
   assert.equal(bundle.gameMetadata.teams[0].players[0].items[0].name, 'Infinity Edge');
   assert.equal(bundle.gameMetadata.checkpoints.at10m.goldDiff, 2400);
   assert.equal(bundle.gameMetadata.checkpoints.at10m.killDiff, 2);
+  assert.deepEqual(
+    bundle.gameMetadata.checkpoints.at10m.objectives.filter((entry) => entry.teamId === 'blue-team'),
+    [
+      { teamId: 'blue-team', kind: 'dragons', count: 1 },
+      { teamId: 'blue-team', kind: 'heralds', count: 1 },
+      { teamId: 'blue-team', kind: 'voidGrubs', count: 1 },
+      { teamId: 'blue-team', kind: 'atakhans', count: 1 },
+    ],
+    'checkpoint objectives carry Herald, Void Grubs, and Atakhan counts alongside dragons when observed',
+  );
   assert.equal(bundle.gameMetadata.checkpoints.at15m.goldDiff, 4400);
   assert.equal(bundle.gameMetadata.checkpoints.at15m.killDiff, 4);
 });

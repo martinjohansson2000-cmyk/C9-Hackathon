@@ -119,7 +119,7 @@ async function buildSnapshots() {
       sampleTiming: 'Milestone snapshots use the latest observed state at or before each target; sourceOccurredAt and stateAgeSeconds retain observation timing.',
       inventory: 'Inventory observations are partial; absence of an item is not evidence that the player did not own it.',
       clock: 'Replay clock anomalies are tracked and may invalidate a series or exclude a final snapshot.',
-      objectives: 'Replay objective counters include dragons, elder dragons, and Baron. Rift Herald, Void Grubs, and Atakhan are not included in these snapshot objective metrics.',
+      objectives: 'Replay objective counters include dragons, elder dragons, Baron, Rift Herald, Void Grubs, and Atakhan when team objectives are observed; unobserved categories remain unrecorded via observed flags.',
     },
     gamesSeen: games.length,
     gamesWithSnapshots: 0,

@@ -48,6 +48,32 @@ test('active five comes from the latest completed game and is returned in lane o
   assert.deepEqual(team.activeRoster.map(({ playerId }) => playerId), ['new-top', 'jungle', 'mid', 'bot', 'support']);
 });
 
+test('active roles fall back to verified player lanes when roster rows carry no role', () => {
+  const games = [game('latest', 'series-latest', '2026-02-01T00:00:00Z')];
+  const blankRow = (playerId, championId) => row('team-a', 'latest', playerId, championId, '');
+  const rows = [
+    blankRow('curty', 10),
+    blankRow('yampi', 20),
+    blankRow('fu', 30),
+    row('team-a', 'latest', 'bot', 40, 'Bot'),
+    blankRow('sup-flex', 50),
+    blankRow('sup-second', 60),
+  ];
+  const playerLanes = new Map([
+    ['curty', 'Top'],
+    ['yampi', 'Jungle'],
+    ['fu', 'Mid'],
+    ['bot', 'Support'],
+    ['sup-flex', 'Support'],
+    ['sup-second', 'Support'],
+  ]);
+
+  const result = buildRosterIntelligence(rows, games, new Map(), playerLanes);
+  const roster = result.teams['team-a'].activeRoster;
+  assert.deepEqual(roster.map(({ playerId }) => playerId), ['curty', 'yampi', 'fu', 'bot', 'sup-flex', 'sup-second']);
+  assert.deepEqual(roster.map(({ role }) => role), ['Top', 'Jungle', 'Mid', 'Bot', 'Support', null], 'explicit row role wins; verified lanes fill the rest; a duplicate fallback lane stays unassigned');
+});
+
 test('active player history carries picks across teams and reports current/prior-team tenure', () => {
   const games = [
     game('prior-1', 'series-prior-1', '2025-11-01T00:00:00Z', 1, 'team-b'),

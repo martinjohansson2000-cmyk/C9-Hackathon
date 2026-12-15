@@ -10,6 +10,7 @@ import {
   rankCounterfactualBanTargets,
   rerankCandidateSet,
   requireChampionCatalogIds,
+  normalizeDraftRole,
   resolveDraftRoleState,
   scoreWeightedComponents,
 } from './draftCore.ts';
@@ -208,4 +209,16 @@ test('counterfactual ban ranking combines pick-score regret, pool evidence, and 
   assert.ok(byId.get(2).opponentPickProbability > byId.get(1).opponentPickProbability);
   assert.ok(byId.get(1).weightedRegret > 0);
   assert.equal(byId.get(1).normalizedRegret, 1);
+});
+
+test('normalizeDraftRole aligns catalog and GRID role spellings and refuses opaque ids', () => {
+  assert.equal(normalizeDraftRole('Top'), 'Top');
+  assert.equal(normalizeDraftRole('jungle'), 'Jungle');
+  assert.equal(normalizeDraftRole('MID'), 'Mid');
+  assert.equal(normalizeDraftRole('middle'), 'Mid');
+  assert.equal(normalizeDraftRole('ADC'), 'Bot', 'catalog ADC normalizes to Bot');
+  assert.equal(normalizeDraftRole('bottom'), 'Bot');
+  assert.equal(normalizeDraftRole('Support'), 'Support');
+  assert.equal(normalizeDraftRole('019f1759-e612-7308-b507-a491cdafebfe'), null, 'opaque UUID-style ids never resolve to a lane');
+  assert.equal(normalizeDraftRole(''), null);
 });

@@ -19,6 +19,7 @@ export interface DraftScoutingGame {
   seriesId: string;
   gameId: string;
   gameNumber: number;
+  event?: string;
   patch?: string;
   startedAt?: string;
   winnerTeamId?: string;
@@ -145,6 +146,7 @@ function isDraftScoutingGame(value: unknown): value is DraftScoutingGame {
     || (value.patch !== undefined && typeof value.patch !== 'string')
     || (value.startedAt !== undefined && (typeof value.startedAt !== 'string' || !Number.isFinite(Date.parse(value.startedAt))))
     || (value.winnerTeamId !== undefined && (typeof value.winnerTeamId !== 'string' || value.winnerTeamId.length === 0))
+    || (value.event !== undefined && (typeof value.event !== 'string' || value.event.length === 0))
     || value.actions.length !== 20) return false;
 
   const teamBySide = new Map<TeamSide, string>();

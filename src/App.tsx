@@ -1,6 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { normalizeEntityName } from './core/entityNormalization.ts';
 import { getDraftPolicyRoleState } from './core/draftCore.ts';
+import { countPatchOverviewGamesByPatch, CURRENT_LIVE_PATCH, formatPatchLabel, formatPatchOptionLabel, parsePatchKey } from './core/patchMeta.ts';
+import { HISTORICAL_PATCHES, mergePatchCatalogs } from './core/riotPatchCatalog.ts';
+import { listScoutingPatches } from './core/teamScouting.ts';
+import { loadPatchBalanceFeed } from './core/patchBalanceFeed.ts';
 import { useDraftConsole } from './hooks/useDraftConsole.ts';
 import { ChampionPool } from './components/ChampionPool.tsx';
 import { CoachDrawer } from './components/CoachDrawer.tsx';
@@ -12,7 +17,8 @@ import { TeamMark } from './components/TeamMark.tsx';
 import type { TeamIdentity } from './components/TeamMark.tsx';
 import { getTeamsByRegion, REGIONS } from './data/teams.ts';
 import type { Team } from './data/teams.ts';
-import { championService } from './services/ChampionService.ts';
+import { championService, updateDataDragonVersion } from './services/ChampionService.ts';
+import { checkPatchLaunch, readPatchLaunchCache, resolveLatestPatchSelection } from './services/patchLaunchUpdater.ts';
 import { gridDataService } from './services/GridDataService.ts';
 import { buildDraftDecision } from './services/DraftDecisionEngine.ts';
 import { planDraftScenarios } from './services/DraftScenarioPlanner.ts';
@@ -150,6 +156,142 @@ function TeamSelect({
   );
 }
 
+function PatchSelect({
+  options,
+  value,
+  gamesByPatch,
+  onChange,
+}: {
+  options: string[];
+  value: string;
+  gamesByPatch: Readonly<Record<string, number>>;
+  onChange: (patch: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [yearFilter, setYearFilter] = useState('all');
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [menuPosition, setMenuPosition] = useState<{ left: number; top?: number; bottom?: number; width: number; maxHeight: number } | null>(null);
+  const patchYears = [...new Set(options
+    .map((patch) => parsePatchKey(patch)?.year)
+    .filter((year): year is number => year !== undefined))].sort((left, right) => right - left);
+  const visibleOptions = yearFilter === 'all'
+    ? options
+    : options.filter((patch) => String(parsePatchKey(patch)?.year ?? '') === yearFilter);
+  const groupedOptions = new Map<string, { label: string; patches: string[] }>();
+  for (const patch of visibleOptions) {
+    const year = parsePatchKey(patch)?.year;
+    if (year === undefined) continue;
+    const label = String(year);
+    const group = groupedOptions.get(label) ?? { label, patches: [] };
+    group.patches.push(patch);
+    groupedOptions.set(label, group);
+  }
+
+  useEffect(() => {
+    if (!open) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && !rootRef.current?.contains(event.target) && !menuRef.current?.contains(event.target)) setOpen(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [open]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const positionMenu = () => {
+      const trigger = triggerRef.current?.getBoundingClientRect();
+      if (!trigger) return;
+      const edge = 12;
+      const gap = 7;
+      const width = Math.min(230, window.innerWidth - edge * 2);
+      const below = window.innerHeight - trigger.bottom - edge - gap;
+      const above = trigger.top - edge - gap;
+      const openAbove = below < 260 && above > below;
+      const availableHeight = Math.max(80, Math.min(360, openAbove ? above : below));
+      const left = Math.max(edge, Math.min(trigger.right - width, window.innerWidth - width - edge));
+      setMenuPosition({
+        left,
+        width,
+        maxHeight: availableHeight,
+        ...(openAbove ? { bottom: window.innerHeight - trigger.top + gap } : { top: trigger.bottom + gap }),
+      });
+    };
+    positionMenu();
+    window.addEventListener('resize', positionMenu);
+    const handleScroll = (event: Event) => {
+      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
+      positionMenu();
+    };
+    window.addEventListener('scroll', handleScroll, true);
+    return () => {
+      window.removeEventListener('resize', positionMenu);
+      window.removeEventListener('scroll', handleScroll, true);
+    };
+  }, [open]);
+
+  const choosePatch = (patch: string) => {
+    onChange(patch);
+    setOpen(false);
+    triggerRef.current?.focus();
+  };
+
+  return (
+    <div ref={rootRef} className={`patch-select${open ? ' is-open' : ''}`}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="patch-select-trigger mono"
+        aria-label={`Game patch: ${formatPatchLabel(value)}`}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+      >
+        <strong>{formatPatchLabel(value)}</strong><span className="select-chevron" aria-hidden="true">⌄</span>
+      </button>
+      {open && menuPosition && createPortal(<div ref={menuRef} className="patch-select-menu" style={menuPosition} role="dialog" aria-label="Select game patch">
+        <label className="patch-select-year-control mono">
+          <span>PATCH YEAR</span>
+          <select aria-label="Filter patches by year" value={yearFilter} onChange={(event) => setYearFilter(event.currentTarget.value)}>
+            <option value="all">ALL YEARS</option>
+            {patchYears.map((year) => <option key={year} value={year}>{year}</option>)}
+          </select>
+        </label>
+        <div className="patch-select-options" role="radiogroup" aria-label="Game patches">
+          {[...groupedOptions.values()].map(({ label, patches }) => (
+            <section className="patch-select-year-group" key={label}>
+              <span className="patch-select-year-label mono">{label}</span>
+              {patches.map((patch) => (
+                <button
+                  key={formatPatchLabel(patch)}
+                  type="button"
+                  role="radio"
+                  aria-checked={formatPatchLabel(patch) === formatPatchLabel(value)}
+                  className="patch-select-option mono"
+                  onClick={() => choosePatch(patch)}
+                >
+                  PATCH {formatPatchOptionLabel(patch, gamesByPatch)}{formatPatchLabel(patch) === formatPatchLabel(value) && <span aria-hidden="true">✓</span>}
+                </button>
+              ))}
+            </section>
+          ))}
+        </div>
+      </div>, document.body)}
+    </div>
+  );
+}
+
 function SetupScreen({
   champions,
   loadStatus,
@@ -157,6 +299,10 @@ function SetupScreen({
   redTeam,
   setBlueTeam,
   setRedTeam,
+  patchOptions,
+  gamesByPatch,
+  selectedPatch,
+  setSelectedPatch,
   draft,
   onStart,
   error,
@@ -167,6 +313,10 @@ function SetupScreen({
   redTeam: Team | null;
   setBlueTeam: (value: Team | null) => void;
   setRedTeam: (value: Team | null) => void;
+  patchOptions: string[];
+  gamesByPatch: Readonly<Record<string, number>>;
+  selectedPatch: string;
+  setSelectedPatch: (patch: string) => void;
   draft: ReturnType<typeof useDraftConsole>;
   onStart: () => void;
   error: string | null;
@@ -206,6 +356,10 @@ function SetupScreen({
               {([1, 3, 5] as const).map((length) => <button key={length} type="button" className={draft.seriesLength === length ? 'segment is-selected' : 'segment'} aria-pressed={draft.seriesLength === length} onClick={() => draft.setSeriesLength(length)}>{`BO${length}`}</button>)}
             </div>
           </div>
+          <div className="control-group">
+            <span className="control-label mono">PATCH</span>
+            <PatchSelect options={patchOptions} value={selectedPatch} gamesByPatch={gamesByPatch} onChange={setSelectedPatch} />
+          </div>
         </div>
 
         {error && <p className="setup-error" role="alert">{error}</p>}
@@ -221,6 +375,7 @@ function SetupScreen({
 }
 
 function App() {
+  const [cachedPatchLaunch] = useState(() => readPatchLaunchCache());
   const [champions, setChampions] = useState<Champion[]>([]);
   const championIds = useMemo(() => champions.map(({ id }) => id), [champions]);
   const draft = useDraftConsole(championIds);
@@ -232,6 +387,10 @@ function App() {
   const [gridGames, setGridGames] = useState<GridGame[]>([]);
   const [lineups, setLineups] = useState<Record<string, SelectedPlayer[]>>({});
   const [setupError, setSetupError] = useState<string | null>(null);
+  const [selectedPatch, setSelectedPatch] = useState(cachedPatchLaunch?.latestPatch ?? CURRENT_LIVE_PATCH);
+  const [officialPatchOptions, setOfficialPatchOptions] = useState<string[]>(cachedPatchLaunch?.patches ?? []);
+  const [patchCatalogStatus, setPatchCatalogStatus] = useState<'checking' | 'updated' | 'current' | 'offline'>('checking');
+  const [latestDetectedPatch, setLatestDetectedPatch] = useState(cachedPatchLaunch?.latestPatch ?? '');
   const [workspace, setWorkspace] = useState<Workspace>('draft');
   const [coachOpen, setCoachOpen] = useState(false);
   const [coachTab, setCoachTab] = useState<CoachTab>('opponent');
@@ -241,6 +400,41 @@ function App() {
   const [structuralDetail, setStructuralDetail] = useState<{ incomplete: number; thin: number; broken: number; extras: number } | null>(null);
   const [newGamesCount, setNewGamesCount] = useState(0);
   const [dismissedNewGamesCount, setDismissedNewGamesCount] = useState(0);
+  const followsLatestPatchRef = useRef(true);
+  useEffect(() => {
+    let active = true;
+    void checkPatchLaunch().then((result) => {
+      if (!active) return;
+      if (result.patches.length) setOfficialPatchOptions(result.patches);
+      if (result.latestPatch) setLatestDetectedPatch(result.latestPatch);
+      if (result.ddragonVersion) updateDataDragonVersion(result.ddragonVersion);
+      setPatchCatalogStatus(result.status);
+      if (result.isNewPatch && result.latestPatch && followsLatestPatchRef.current) {
+        const previouslySeenPatch = result.previousPatch ?? cachedPatchLaunch?.latestPatch ?? CURRENT_LIVE_PATCH;
+        setSelectedPatch((current) => resolveLatestPatchSelection(
+          current, result.latestPatch!, previouslySeenPatch, followsLatestPatchRef.current,
+        ));
+      }
+    }).catch(() => {
+      if (active) setPatchCatalogStatus('offline');
+    });
+    return () => { active = false; };
+  }, [cachedPatchLaunch]);
+  const chooseSetupPatch = (patch: string) => {
+    followsLatestPatchRef.current = false;
+    setSelectedPatch(patch);
+  };
+  const patchOptions = useMemo(() => mergePatchCatalogs(
+    [CURRENT_LIVE_PATCH, selectedPatch],
+    HISTORICAL_PATCHES,
+    officialPatchOptions,
+    Object.keys(loadPatchBalanceFeed()),
+    listScoutingPatches(insights?.draftTurnIndex),
+  ), [insights?.draftTurnIndex, officialPatchOptions, selectedPatch]);
+  const patchGameCounts = useMemo(
+    () => countPatchOverviewGamesByPatch(insights?.draftTurnIndex?.scoutingGames ?? []),
+    [insights?.draftTurnIndex?.scoutingGames],
+  );
   const sessionGameIdsRef = useRef<Set<string> | null>(null);
   const draftWasActiveRef = useRef(false);
   const draftIsActive = draft.activeGame?.status === 'drafting';
@@ -487,7 +681,7 @@ function App() {
           <button type="button" className={workspace === 'draft' ? 'nav-button is-active' : 'nav-button'} onClick={() => setWorkspace('draft')}>Draft Room</button>
           <button type="button" className={workspace === 'hub' ? 'nav-button is-active' : 'nav-button'} onClick={() => { setCoachOpen(false); setWorkspace('hub'); }}>Match Data Hub</button>
         </nav>
-        <div className="header-meta mono"><span className="live-dot" />{draft.series ? `GAME ${draft.activeGameIndex + 1} · ${draft.draftState.phase.toUpperCase()}` : 'DRAFT CONSOLE'}<span className={`data-status data-status-${dataStatus}`} role="status" title={structuralDetail ? `Structural warnings: ${structuralDetail.incomplete} incomplete lineups · ${structuralDetail.thin} thin bundles (missing champion identity) · ${structuralDetail.broken} unparseable bundles · ${structuralDetail.extras} extra non-starter entities excluded · WARNING: ${missingExplicitCount.toLocaleString('en-US')} players with ROLE UNASSIGNED (missing explicit role data — unresolved data gap)` : undefined}>{launchStatusLabel(dataStatus, structuralWarningCount, missingExplicitCount)}</span></div>
+        <div className="header-meta mono"><span className="live-dot" />{draft.series ? `GAME ${draft.activeGameIndex + 1} · ${draft.draftState.phase.toUpperCase()}` : 'DRAFT CONSOLE'}<span className={`data-status data-status-${dataStatus}`} role="status" title={structuralDetail ? `Structural warnings: ${structuralDetail.incomplete} incomplete lineups · ${structuralDetail.thin} thin bundles (missing champion identity) · ${structuralDetail.broken} unparseable bundles · ${structuralDetail.extras} extra non-starter entities excluded · WARNING: ${missingExplicitCount.toLocaleString('en-US')} players with ROLE UNASSIGNED (missing explicit role data — unresolved data gap)` : undefined}>{launchStatusLabel(dataStatus, structuralWarningCount, missingExplicitCount)}</span><span className={`patch-catalog-status patch-catalog-${patchCatalogStatus}`} role="status" title={patchCatalogStatus === 'offline' ? 'Data Dragon is unavailable; cached patch options remain selectable.' : patchCatalogStatus === 'updated' ? 'A newer Data Dragon patch was detected and added to setup.' : 'Patch selector uses the latest cached or detected patch catalog.'}>{patchCatalogStatus === 'updated' ? `PATCH ${formatPatchLabel(latestDetectedPatch)} READY` : patchCatalogStatus === 'offline' ? `PATCH CACHE ${formatPatchLabel(latestDetectedPatch || selectedPatch)}` : patchCatalogStatus === 'checking' ? 'PATCH CHECKING' : `PATCH ${formatPatchLabel(latestDetectedPatch || selectedPatch)}`}</span></div>
       </header>
       {newGamesCount > 0 && newGamesCount !== dismissedNewGamesCount && (
         <div className="restart-banner" role="status">
@@ -509,6 +703,10 @@ function App() {
                 redTeam={redTeam}
                 setBlueTeam={(value) => onTeamChange('blue', value)}
                 setRedTeam={(value) => onTeamChange('red', value)}
+                patchOptions={patchOptions}
+                gamesByPatch={patchGameCounts}
+                selectedPatch={selectedPatch}
+                setSelectedPatch={chooseSetupPatch}
                 draft={draft}
                 onStart={onStart}
                 error={setupError}
@@ -530,6 +728,7 @@ function App() {
                   <strong>{blueTeam?.name}</strong><span>VS</span><strong>{redTeam?.name}</strong>
                   {redTeam && <TeamMark team={redTeam} compact />}
                 </div>
+                <span className="workspace-patch mono">PATCH {formatPatchLabel(selectedPatch)}</span>
                 <div className="workspace-actions">
                   <button type="button" className="quiet-button mono" onClick={draft.undo} disabled={!draft.activeGame || draft.activeGame.status !== 'drafting' || draft.draftState.history.length === 0}>UNDO</button>
                   <button type="button" className="quiet-button reset-button mono" onClick={resetSeries}>RESET SERIES</button>
@@ -582,6 +781,8 @@ function App() {
           championById={championById}
           decision={decisionContext.decision}
           scenarios={decisionContext.scenarios}
+          selectedPatch={selectedPatch}
+          patchOptions={patchOptions}
           policySnapshotStatus={policySnapshotStatus}
           canLockRecommendation={canLockRecommendation}
           onLock={(id) => draft.activeAction && draft.applyAction(draft.activeAction.type, id)}

@@ -41,6 +41,8 @@ export interface RosterPlayerHistory {
 
 export interface ActiveRosterPlayer extends RosterPlayerHistory {
   role: string | null;
+  /** Player portrait URL when a source provides one; views fall back to initials otherwise. */
+  imageUrl?: string;
 }
 
 export interface RosterGameContinuity {
@@ -152,7 +154,11 @@ function cleanRows(rows: readonly RosterScoutingRow[], gamesById: Map<string, Ro
     || left.teamId.localeCompare(right.teamId) || left.playerId.localeCompare(right.playerId));
 }
 
-function resolveActiveRoles(players: CleanRosterRow[], teamRows: CleanRosterRow[]): Map<string, string | null> {
+function resolveActiveRoles(
+  players: CleanRosterRow[],
+  teamRows: CleanRosterRow[],
+  playerLanes?: ReadonlyMap<string, string>,
+): Map<string, string | null> {
   const countByRole = new Map<string, number>();
   for (const player of players) {
     if (player.normalizedRole) countByRole.set(player.normalizedRole, (countByRole.get(player.normalizedRole) ?? 0) + 1);
@@ -197,6 +203,17 @@ function resolveActiveRoles(players: CleanRosterRow[], teamRows: CleanRosterRow[
     const candidate = bestAssignments[0]?.roles[index] ?? null;
     result.set(player.playerId, candidate && bestAssignments.every(({ roles }) => roles[index] === candidate) ? candidate : null);
   });
+  // Verified-lane fallback (single-lane profile, else single manual
+  // override, resolved by the caller): fills only still-unassigned
+  // starters whose fallback lane is not already taken in this lineup.
+  for (const player of unresolved) {
+    if (result.get(player.playerId)) continue;
+    const lane = playerLanes?.get(player.playerId) ?? null;
+    if (lane && !reserved.has(lane) && DRAFT_ROLES.includes(lane as typeof DRAFT_ROLES[number])) {
+      result.set(player.playerId, lane);
+      reserved.add(lane);
+    }
+  }
   return result;
 }
 
@@ -297,6 +314,7 @@ export function buildRosterIntelligence(
   rows: readonly RosterScoutingRow[],
   games: readonly RosterGameMetadata[],
   gameWeights: ReadonlyMap<string, number> = new Map(),
+  playerLanes?: ReadonlyMap<string, string>,
 ): RosterIntelligence {
   const gamesById = new Map(games.map((game) => [game.gameId, game]));
   const cleanedRows = cleanRows(rows, gamesById);
@@ -321,7 +339,7 @@ export function buildRosterIntelligence(
       .sort((left, right) => compareGames(left.game, right.game));
     const latestGame = [...teamGames].reverse().find(({ game }) => game.finished);
     const activeRows = latestGame?.rows ?? [];
-    const activeRoles = resolveActiveRoles(activeRows, teamRows);
+    const activeRoles = resolveActiveRoles(activeRows, teamRows, playerLanes);
     const activeRoster = activeRows.map((row): ActiveRosterPlayer | null => {
       const history = playersById[row.playerId];
       return history ? { ...history, role: activeRoles.get(row.playerId) ?? null } : null;

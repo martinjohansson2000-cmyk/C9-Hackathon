@@ -5,8 +5,13 @@
 
 ## Git reference and snapshot limits
 
-- This initial source snapshot is captured in the first commit on `master`; no baseline Git tag identifies it yet.
-- Git tags point to commits. If a named baseline is desired, create an immutable tag such as `research-baseline-2026-12-09` after this commit and record its commit ID here. No tag is created as part of this push.
+- This initial source snapshot is captured in the first commit on `master`.
+- Git tags point to commits. The annotated baseline tag `research-baseline-2026-12-14` points at commit `1b8c1ad20eb9d4f8b73a8e19764c1bd537fae0ec` ("Complete provenance-ranked role resolution, INTL hub isolation, and fresh corpus re-ingestion") on `master`. Recreate or verify it with:
+  ```bash
+  git tag -a research-baseline-2026-12-14 -m "Research baseline 2026-12-14" 1b8c1ad20eb9d4f8b73a8e19764c1bd537fae0ec
+  git push origin research-baseline-2026-12-14   # optional: publish the tag
+  ```
+  Tags are immutable once published; record any later baseline under a new dated tag rather than moving this one.
 - The saved run manifests under `.draft-lab/pipeline-manifests/` are per-run provenance records, not a substitute for a source-control snapshot. They record runtime, source/input/output fingerprints and Git state when a pipeline is run.
 
 ## System boundaries
@@ -26,12 +31,12 @@ Licensed GRID archive
 Public champion catalog + optional generated public GRID artifacts
   └─> React application
         └─> DraftStore / DraftCoach
-              ├─> DraftScenarioPlanner + DraftPolicyScore
+              ├─> DraftScenarioPlanner (scoring helpers in draftCore.ts)
               ├─> turn history, tactical evidence, and coaching explanations
               └─> optional worker for scenario ranking
 ```
 
-- **Live application:** `src/App.tsx`, `src/store/DraftStore.tsx`, UI components, `src/services/DraftScenarioPlanner.ts`, `DraftPolicyScore.ts`, and `GridDataService.ts`. It can read public turn-index and policy-export artifacts. The private `.draft-lab` profile and evaluation reports are not directly loaded by the UI.
+- **Live application:** `src/App.tsx`, `src/store/DraftStore.tsx`, UI components, `src/services/DraftScenarioPlanner.ts` (with scoring helpers in `src/core/draftCore.ts`), and `GridDataService.ts`. It can read public turn-index and policy-export artifacts. The private `.draft-lab` profile and evaluation reports are not directly loaded by the UI.
 - **Research/data platform:** `scripts/` generators and `src/domain/replay/ReplayBuilder.ts` transform GRID data into private snapshots, profiles, and descriptive analytics. These analyses have their own assumptions and outputs; they are not implicit live recommendation inputs.
 - **Evaluation platform:** `scripts/draftLab.mjs` evaluates the historical action policy; `scripts/draftHeuristicCalibration.mjs` replays the live coaching ranking; outcome analytics evaluate other targets. These are separate estimands and must not be conflated or consolidated without parity evidence.
 
@@ -69,7 +74,7 @@ These are gains for reproducing observed pro actions only; they do not establish
 - Outcome-profile inputs (+0.028 pp Top-3; interval crosses zero) and champion gold@15 (+0.000 pp; interval crosses zero) are not priorities for predicting the next pro action. Their separate research/coaching uses remain valid and are not deprecated by this result.
 - Champion survival is also `investigate`: its Top-3 interval crosses zero even though the Top-1 gain interval is positive. Keep the metric distinction explicit.
 - The saved `.draft-lab/report.json` records 744 series read, 744 without an explicitly recorded winner, and 731 derived series winners. Derivation and eligibility rules are documented in `scripts/draftLab.md`; historical lineup IDs are only a proxy for pre-draft announced rosters because announcement timestamps are absent.
-- Replay snapshots represent observed states, not interpolated values. Inventory is explicitly partial; numeric state deltas are not treated as absolute snapshots; the current replayed objective metrics omit Herald. Check observation coverage and state age before downstream interpretation.
+- Replay snapshots represent observed states, not interpolated values. Inventory is explicitly partial; numeric state deltas are not treated as absolute snapshots; replay objective counters include Herald, Void Grubs, and Atakhan where team objectives are observed (see the 2026-12-14 addendum). Check observation coverage and state age before downstream interpretation.
 - GRID-derived public exports have licensing constraints. `public/` assets are copied into the production build; review redistribution terms before hosting or sharing any generated GRID data.
 
 ## Reproducibility and preservation rules
@@ -78,6 +83,16 @@ These are gains for reproducing observed pro actions only; they do not establish
 - Major data, draft-lab, and heuristic-calibration commands write private run sidecars under `.draft-lab/pipeline-manifests/`. Small files receive SHA-256 fingerprints; large files use size/mtime; directory inventories use relative paths, sizes, and mtimes. Licensed feed contents are not copied into manifests. `--no-write` intentionally creates no manifest.
 - Keep `.draft-lab/` reports and snapshots, validation scripts, benchmarks, and experiment lineage. A signal marked `reject` is rejected only for the registry's observed-action target, not for other research objectives.
 - Do not merge the live heuristic, historical action policy, and outcome models into one score or evaluator: they answer different questions and have different assumptions.
+
+## 2026-12-14 addendum
+
+Recorded against commit `1b8c1ad` (tag `research-baseline-2026-12-14`); the snapshot above remains the original 2026-12-09 record.
+
+- Public draft-turn index is regenerated at schema **v5** with persisted `winnerTeamId`; v3/v4 loaders remain compatible. Regenerate with `npm run index:draft`.
+- Replay objective counters now include Rift Herald, Void Grubs, and Atakhan (plus drake-variant dragons) alongside dragons/elders/Barons, gated on `objectivesObserved` so unobserved categories stay unrecorded.
+- Champion catalog roles were corrected from fresh-corpus lane evidence (picks tallied by single-lane verified players): e.g. Locke `Top -> Mid`, Naafiri/Skarner/Pantheon gain Jungle, Yunara becomes ADC. Catalog hygiene (unique ids/names, canonical role vocabulary) is test-enforced.
+- Series State ingestion tolerates pre-3.43 series whose PlayerRole ids are version-gated via a no-roles fallback query; permanent upstream absences are quarantined with cached failure markers and never fail the sweep.
+- Fresh full re-ingestion verified: 1,722 series, 4,329 bundles / 8,652 team-games, 372 INTL games (371 exact ban order), role audit 958 missing-explicit, 0 duplicate lanes, 5 diagnosed structural warnings. Test suite: 474 passing at capture time.
 
 ## Baseline decision
 
