@@ -99,7 +99,11 @@ export function startSeriesGame(
   service.setState(toDraftState(game, userSide));
   service.setFearlessPool(availableIds);
   if (!service.startDraft()) return game;
-  return toSeriesGameState(service.getState(), game.index, 'drafting', game.winner);
+  return {
+    ...toSeriesGameState(service.getState(), game.index, 'drafting', game.winner),
+    ...(game.teamSides ? { teamSides: game.teamSides } : {}),
+    ...(game.completedRoleAssignments ? { completedRoleAssignments: game.completedRoleAssignments } : {}),
+  };
 }
 
 export function createDraftSeries(
@@ -122,11 +126,15 @@ export function replaceSeriesGameDraft(
   const current = games[index];
   if (!current) return games;
   const next = [...games];
-  next[index] = toSeriesGameState(
-    draftState,
-    index,
-    draftState.phase === 'complete' ? 'complete' : current.status,
-    current.winner,
-  );
+  next[index] = {
+    ...toSeriesGameState(
+      draftState,
+      index,
+      draftState.phase === 'complete' ? 'complete' : current.status,
+      current.winner,
+    ),
+    ...(current.teamSides ? { teamSides: current.teamSides } : {}),
+    ...(current.completedRoleAssignments ? { completedRoleAssignments: current.completedRoleAssignments } : {}),
+  };
   return next;
 }

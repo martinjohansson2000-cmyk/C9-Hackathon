@@ -151,8 +151,7 @@ body {
 }
 .coach-title .eyebrow,
 .coach-title strong,
-.coach-tab,
-.side-switch {
+.coach-tab {
   font-size: var(--type-helper);
 }
 .draft-slot > img.draft-pick-artwork {
@@ -217,7 +216,7 @@ body {
 .app-main .eyebrow, .app-main .section-label, .hub-page .eyebrow { font-size: var(--type-label); }
 .app-main table th, .app-main table td { font-variant-numeric: tabular-nums; }
 .app-header .brand { font-size: var(--type-label); }
-.app-header .nav-button, .coach-tab, .side-switch { font-size: var(--type-control); }
+.app-header .nav-button, .coach-tab { font-size: var(--type-control); }
 .header-meta, .toolbar-meta { font-size: var(--type-badge); }
 .setup-options .control-group > label, .setup-options .control-label { font-size: var(--type-label); }
 .setup-options select, .setup-options .segment, .app-main .quiet-button, .app-main .phase-badge { font-size: var(--type-control); }

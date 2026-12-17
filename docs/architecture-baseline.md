@@ -2,6 +2,7 @@
 
 **Captured:** 2026-12-09
 **Purpose:** Record the current system boundaries, reproducibility state, and validated research evidence before starting another hypothesis-driven change. This is a documentation snapshot; no pipeline was run and no generated data was changed to produce it.
+**Roadmap:** See the [evidence-gated product roadmap](roadmap.md) for current status labels and future validation gates.
 
 ## Git reference and snapshot limits
 
@@ -56,6 +57,8 @@ These are captured results from the session, not a claim that the commands were 
 
 ## Known wins for observed-action agreement
 
+The values below are quoted from the saved report snapshot associated with this baseline; they are not results rerun for this documentation update.
+
 The saved `.draft-lab/report_feature_importance.json` covers **31,820 held-out professional draft actions**. The full model's Top-3 agreement was **37.55%**. The registry defines gain as full-model agreement minus agreement after ablating the signal; intervals are 95% bootstraps resampling whole series, without multiple-comparison adjustment.
 
 | Signal | Top-3 gain | 95% interval | Registry status |
@@ -69,7 +72,8 @@ These are gains for reproducing observed pro actions only; they do not establish
 
 ## Known failures, weak results, and limitations
 
-- The live coaching heuristic's saved `.draft-lab/draft_heuristic_calibration.json` covers 31,820 actions: Top-1 agreement is **7.27%** and Top-3 is **18.14%**. Temperature fitting reduces top-recommendation ECE from **0.760** to **0.071**, but does not improve the rank ordering or validate strategic quality. The calibrated probabilities are not enabled in the product UI.
+- The 2026-12-09 architecture snapshot records its `.draft-lab/draft_heuristic_calibration.json` as covering 31,820 actions: Top-1 agreement **7.27%**, Top-3 **18.14%**, and top-recommendation ECE **0.760 → 0.071** after temperature fitting. These are preserved as values quoted by that snapshot; it does not identify a matching run manifest or input hashes here. Temperature fitting does not change ranking order or validate strategic quality, and calibrated probabilities are not enabled in the product UI.
+- The separate [2026-12-10 research-audit snapshot](research-surface-audit.md) quotes 31,820 actions with raw/calibrated Top-1 **9.28%**, Top-3 **21.54%**, and ECE **0.8078 → 0.1144**, citing a successful default-argument run generated 2026-12-09 22:32Z and its manifest/input hashes. Those private artifacts are absent from the current worktree and were not re-read for this update. The different values are not silently reconciled: equal filenames and sample counts do not establish equal run inputs. Treat both as historical snapshots and compare only after verifying matching manifests, hashes, targets, and arguments.
 - Ally-pair frequency has a mixed result: Top-3 gain is +0.079 pp with an interval crossing zero, while Top-5 gain is +0.201 pp with a positive interval. It remains `investigate`, not a proven general improvement.
 - Outcome-profile inputs (+0.028 pp Top-3; interval crosses zero) and champion gold@15 (+0.000 pp; interval crosses zero) are not priorities for predicting the next pro action. Their separate research/coaching uses remain valid and are not deprecated by this result.
 - Champion survival is also `investigate`: its Top-3 interval crosses zero even though the Top-1 gain interval is positive. Keep the metric distinction explicit.

@@ -17,7 +17,7 @@ function response(payload, ok = true) {
 
 test('launch detects and persists a newer patch while normalizing Data Dragon patch aliases', async () => {
   const storage = memoryStorage(JSON.stringify({ latestPatch: '26.23', patches: ['26.23'], checkedAt: '' }));
-  const result = await checkPatchLaunch(async () => response(['16.24.1', '16.23.1']), storage);
+  const result = await checkPatchLaunch(async () => response(['16.24.1', '16.24.1', '16.23.1', '26.24.1']), storage);
 
   assert.equal(result.status, 'updated');
   assert.equal(result.latestPatch, '26.24');
@@ -44,6 +44,20 @@ test('offline and slow Data Dragon lookups return the cached patch catalog witho
 
   const slowJson = await checkPatchLaunch(async () => ({ ok: true, status: 200, json: () => new Promise(() => {}) }), storage, 10);
   assert.equal(slowJson.status, 'offline', 'a response body that stalls after headers is covered by the same timeout');
+});
+
+test('cached patch catalogs canonicalize aliases and discard labels invalid for their era', () => {
+  const storage = memoryStorage(JSON.stringify({
+    latestPatch: '25.S2.1',
+    patches: ['14.3', '24.3', '12.24', '25.S2.1', '26.01'],
+    checkedAt: '',
+  }));
+
+  assert.deepEqual(readPatchLaunchCache(storage), {
+    latestPatch: '26.01',
+    patches: ['26.01', '14.3'],
+    checkedAt: '',
+  });
 });
 
 test('first launch uses the canonical current patch as the seen-version fallback', async () => {

@@ -1,6 +1,10 @@
 import type { GridTeam, SelectedTeam, TeamSide } from '../types/Draft.ts';
 import type { GridDraftLineup, GridGame, GridSeries } from '../types/MatchData.ts';
 import { DRAFT_ROLES, normalizeDraftRole, normalizeExplicitRoleId } from '../core/draftCore.ts';
+import { normalizeEntityName, normalizePlayerName } from '../core/entityNormalization.ts';
+import { dedupeGamesByCanonicalKey } from '../core/gameIdentity.ts';
+import { classifyLeagueTier, type LeagueTier } from '../core/leagueTier.ts';
+import { comparePatchChronology, formatPatchLabel, isInternationalTournament, parsePatchKey } from '../core/patchMeta.ts';
 
 export function getMatchDataHubView(loading: boolean, seriesCount: number): 'loading' | 'empty' | 'populated' {
   if (loading) return 'loading';
@@ -13,23 +17,316 @@ export function getGridGameSides(game: GridGame) {
     : { blue: { teamId: game.team2Id, name: game.team2Name }, red: { teamId: game.team1Id, name: game.team1Name } };
 }
 
+/** Deduplicates each side by stable player ID or normalized IGN and canonicalizes its recorded lane. */
+export function normalizeGameLineup(lineup: GridDraftLineup): GridDraftLineup {
+  const normalizeSide = (players: GridDraftLineup[TeamSide]): GridDraftLineup[TeamSide] => {
+    const result: GridDraftLineup[TeamSide] = [];
+    for (const pick of players) {
+      const playerId = String(pick.playerId ?? '').trim();
+      const playerName = normalizePlayerName(pick.playerName);
+      const playerNameKey = normalizeEntityName(playerName);
+      const playerIdKey = playerId.toLocaleLowerCase();
+      const duplicateIndex = result.findIndex((existing) =>
+        (playerIdKey && existing.playerId.toLocaleLowerCase() === playerIdKey)
+        || (playerNameKey && normalizeEntityName(existing.playerName) === playerNameKey));
+      const role = normalizeDraftRole(pick.role) ?? '';
+      const normalizedPick = { ...pick, playerId, playerName, role };
+      if (duplicateIndex < 0) {
+        result.push(normalizedPick);
+        continue;
+      }
+
+      const existing = result[duplicateIndex]!;
+      const selectedChampion = existing.championId < 0 && normalizedPick.championId >= 0 ? normalizedPick : existing;
+      result[duplicateIndex] = {
+        ...existing,
+        championId: selectedChampion.championId,
+        ...(selectedChampion.championName || existing.championName || normalizedPick.championName
+          ? { championName: selectedChampion.championName ?? existing.championName ?? normalizedPick.championName }
+          : {}),
+        playerId: existing.playerId || normalizedPick.playerId,
+        playerName: existing.playerName || normalizedPick.playerName,
+        role: existing.role || normalizedPick.role,
+        ...(existing.profileRoles?.length || !normalizedPick.profileRoles?.length ? {} : { profileRoles: normalizedPick.profileRoles }),
+        ...(existing.manualRoles?.length || !normalizedPick.manualRoles?.length ? {} : { manualRoles: normalizedPick.manualRoles }),
+      };
+    }
+    return result;
+  };
+
+  return { blue: normalizeSide(lineup.blue), red: normalizeSide(lineup.red) };
+}
+
 export function groupGridGamesBySeries(games: GridGame[]): Map<string, GridGame[]> {
   const grouped = new Map<string, GridGame[]>();
-  games.forEach((game) => grouped.set(game.seriesId, [...(grouped.get(game.seriesId) || []), game]));
+  dedupeGamesByCanonicalKey(games).forEach((game) => {
+    const seriesGames = grouped.get(game.seriesId) ?? [];
+    seriesGames.push(game);
+    grouped.set(game.seriesId, seriesGames);
+  });
   grouped.forEach((items) => items.sort((left, right) => left.gameNumber - right.gameNumber));
   return grouped;
 }
 
-export function filterGridSeries(series: GridSeries[], gamesBySeries: Map<string, GridGame[]>, query: string): GridSeries[] {
+const IMPORTED_SERIES_PROXIMITY_MS = 36 * 60 * 60 * 1000;
+
+function normalizedHubName(value: string | null | undefined): string {
+  return String(value ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function hubSeriesTier(series: GridSeries): LeagueTier {
+  if (series.tier === 'tier2_plus') return 'tier2_plus';
+  return classifyLeagueTier(`${series.event} ${series.stage}`);
+}
+
+function hubSeriesFromSource(series: GridSeries | undefined, seriesId: string, games: readonly GridGame[]): GridSeries {
+  const firstGame = games[0];
+  const fallbackTeams = firstGame ? `${firstGame.team1Name} vs ${firstGame.team2Name}` : '';
+  const source = series ?? {
+    seriesId,
+    event: '',
+    stage: '',
+    scheduledStart: firstGame?.startedAt ?? '',
+    teams: fallbackTeams,
+    file: '',
+  };
+  const tier = hubSeriesTier(source);
+  return { ...source, tier };
+}
+
+export function normalizeMatchHubSeries(series: GridSeries[], games: GridGame[]): {
+  series: GridSeries[];
+  gamesBySeries: Map<string, GridGame[]>;
+} {
+  const uniqueGames = dedupeGamesByCanonicalKey(games);
+  const sourceSeriesById = new Map(series.map((entry) => [entry.seriesId, entry]));
+  const sourceGamesBySeries = groupGridGamesBySeries(uniqueGames);
+  const normalizedSeries: GridSeries[] = [];
+  const gamesBySeries = new Map<string, GridGame[]>();
+
+  for (const [sourceId, sourceGames] of sourceGamesBySeries) {
+    const regularGames = sourceGames.filter((game) => !game.gameId.startsWith('oe:') && !game.seriesId.startsWith('oe:'));
+    if (regularGames.length === 0) continue;
+    const source = hubSeriesFromSource(sourceSeriesById.get(sourceId), sourceId, regularGames);
+    normalizedSeries.push(source);
+    gamesBySeries.set(source.seriesId, regularGames);
+  }
+
+  type ImportedGameEntry = {
+    game: GridGame;
+    source: GridSeries;
+    contextKey: string;
+    teamNames: [string, string];
+    timestamp: number;
+  };
+  type ImportedSeriesCluster = {
+    contextKey: string;
+    source: GridSeries;
+    teamNames: [string, string];
+    games: GridGame[];
+    maxGameNumber: number;
+    latestTimestamp: number;
+  };
+
+  const importedEntries: ImportedGameEntry[] = uniqueGames.flatMap((game) => {
+    if (!game.gameId.startsWith('oe:') && !game.seriesId.startsWith('oe:')) return [];
+    const source = hubSeriesFromSource(sourceSeriesById.get(game.seriesId), game.seriesId, [game]);
+    const names = [game.team1Name, game.team2Name].filter(Boolean);
+    const sourcePair = source.teams.split(/\s+vs\.?\s+/i).filter(Boolean);
+    const teamNames = (names.length === 2 ? names : sourcePair.length === 2 ? sourcePair : [
+      game.team1Name || (game.team1Id ? `Team ${game.team1Id}` : 'Unknown team 1'),
+      game.team2Name || (game.team2Id ? `Team ${game.team2Id}` : 'Unknown team 2'),
+    ]) as [string, string];
+    const sortedNames = [...teamNames].sort((left, right) => normalizedHubName(left).localeCompare(normalizedHubName(right))) as [string, string];
+    const contextKey = [normalizedHubName(source.event), normalizedHubName(source.stage), ...sortedNames.map(normalizedHubName)].join('|');
+    const timestamp = Date.parse(game.startedAt || source.scheduledStart);
+    return [{ game, source, contextKey, teamNames: sortedNames, timestamp: Number.isFinite(timestamp) ? timestamp : 0 }];
+  }).sort((left, right) => left.timestamp - right.timestamp
+    || left.game.gameNumber - right.game.gameNumber
+    || left.game.gameId.localeCompare(right.game.gameId));
+
+  const importedClusters: ImportedSeriesCluster[] = [];
+  const importedClustersByContext = new Map<string, ImportedSeriesCluster[]>();
+  for (const entry of importedEntries) {
+    const gameNumber = Number.isSafeInteger(entry.game.gameNumber) && entry.game.gameNumber > 0 ? entry.game.gameNumber : 1;
+    let contextClusters = importedClustersByContext.get(entry.contextKey);
+    if (!contextClusters) {
+      contextClusters = [];
+      importedClustersByContext.set(entry.contextKey, contextClusters);
+    }
+    const candidate = gameNumber > 1
+      ? contextClusters
+        .filter((cluster) => cluster.contextKey === entry.contextKey
+          && gameNumber === cluster.maxGameNumber + 1
+          && !cluster.games.some((game) => game.gameNumber === gameNumber)
+          && entry.timestamp > 0
+          && cluster.latestTimestamp > 0
+          && entry.timestamp >= cluster.latestTimestamp
+          && entry.timestamp - cluster.latestTimestamp <= IMPORTED_SERIES_PROXIMITY_MS)
+        .sort((left, right) => right.latestTimestamp - left.latestTimestamp)[0]
+      : undefined;
+    if (candidate) {
+      candidate.games.push(entry.game);
+      candidate.maxGameNumber = gameNumber;
+      candidate.latestTimestamp = entry.timestamp;
+      continue;
+    }
+    const cluster = {
+      contextKey: entry.contextKey,
+      source: entry.source,
+      teamNames: entry.teamNames,
+      games: [entry.game],
+      maxGameNumber: gameNumber,
+      latestTimestamp: entry.timestamp,
+    };
+    importedClusters.push(cluster);
+    contextClusters.push(cluster);
+  }
+
+  for (const [index, cluster] of importedClusters.entries()) {
+    const orderedGames = [...cluster.games].sort((left, right) => left.gameNumber - right.gameNumber
+      || left.startedAt.localeCompare(right.startedAt)
+      || left.gameId.localeCompare(right.gameId));
+    const firstGame = orderedGames[0];
+    const canonicalId = `oe:match:${normalizedHubName(cluster.source.event)}:${normalizedHubName(cluster.teamNames[0])}:${normalizedHubName(cluster.teamNames[1])}:${firstGame.gameId || index}`;
+    const tier = hubSeriesTier(cluster.source);
+    const startGame = [...orderedGames].sort((left, right) => {
+      const leftTime = Date.parse(left.startedAt) || 0;
+      const rightTime = Date.parse(right.startedAt) || 0;
+      return leftTime - rightTime;
+    })[0];
+    normalizedSeries.push({
+      ...cluster.source,
+      seriesId: canonicalId,
+      scheduledStart: startGame?.startedAt || cluster.source.scheduledStart,
+      teams: `${cluster.teamNames[0]} vs ${cluster.teamNames[1]}`,
+      tier,
+    });
+    gamesBySeries.set(canonicalId, orderedGames);
+  }
+
+  const representedSourceIds = new Set(uniqueGames.map((game) => game.seriesId));
+  for (const source of series) {
+    if (representedSourceIds.has(source.seriesId)) continue;
+    normalizedSeries.push(hubSeriesFromSource(source, source.seriesId, []));
+  }
+
+  return { series: normalizedSeries, gamesBySeries };
+}
+
+export type GridSeriesSortMode = 'newest' | 'oldest' | 'most-games';
+export type GridSeriesTierFilter = 'all' | LeagueTier;
+
+export interface GridSeriesFilterOptions {
+  year?: string;
+  region?: string;
+  event?: string;
+  patch?: string;
+  tier?: GridSeriesTierFilter;
+  sort?: GridSeriesSortMode;
+}
+
+const GRID_REGION_ORDER = ['Korea', 'China', 'EMEA', 'North America', 'South America', 'Americas', 'International', 'Other'];
+
+/** Coarse competitive region for a series, derived from its league/event. */
+export function gridSeriesRegion(series: GridSeries): string {
+  const leagueCode = gridSeriesLeagueCode(series);
+  switch (leagueCode) {
+    case 'LCK': return 'Korea';
+    case 'LPL': return 'China';
+    case 'LEC': return 'EMEA';
+    case 'LCS': return 'North America';
+    case 'LTA': {
+      const event = series.event ?? '';
+      if (/\bNorth\b/i.test(event)) return 'North America';
+      if (/\bSouth\b/i.test(event)) return 'South America';
+      return 'Americas';
+    }
+    case 'International': return 'International';
+    default: return 'Other';
+  }
+}
+
+export function gridSeriesLeagueCode(series: GridSeries): string {
+  if (isInternationalTournament(series.event)) return 'International';
+  const match = /(?:^|[^A-Z0-9])(LCK|LEC|LPL|LCS|LTA)(?:$|[^A-Z0-9])/i.exec(series.event ?? '');
+  return match ? match[1].toUpperCase() : (series.event?.trim() || 'Other');
+}
+
+export function gridSeriesYear(series: GridSeries, gamesBySeries: Map<string, GridGame[]>): string {
+  const scheduledYear = String(series.scheduledStart ?? '').slice(0, 4);
+  if (/^\d{4}$/.test(scheduledYear)) return scheduledYear;
+  const itemGames = gamesBySeries.get(series.seriesId) ?? [];
+  const years = itemGames.map((game) => String(game.startedAt ?? '').slice(0, 4)).filter((year) => /^\d{4}$/.test(year));
+  const sortedYears = years.sort();
+  return sortedYears[sortedYears.length - 1] ?? '';
+}
+
+function canonicalHubPatch(patch: string | null | undefined): string | null {
+  return patch && parsePatchKey(patch) ? formatPatchLabel(patch) : null;
+}
+
+export function listGridSeriesFilterOptions(series: GridSeries[], gamesBySeries: Map<string, GridGame[]>): {
+  years: string[];
+  regions: string[];
+  events: string[];
+  patches: string[];
+} {
+  const years = new Set<string>();
+  const regions = new Set<string>();
+  const events = new Set<string>();
+  const patches = new Set<string>();
+  for (const item of series) {
+    const year = gridSeriesYear(item, gamesBySeries);
+    if (year) years.add(year);
+    regions.add(gridSeriesRegion(item));
+    events.add(gridSeriesLeagueCode(item));
+    for (const game of gamesBySeries.get(item.seriesId) ?? []) {
+      const patch = canonicalHubPatch(game.patch);
+      if (patch) patches.add(patch);
+    }
+  }
+  return {
+    years: [...years].sort((a, b) => b.localeCompare(a)),
+    regions: GRID_REGION_ORDER.filter((region) => regions.has(region)),
+    events: [...events].sort((a, b) => a.localeCompare(b)),
+    patches: [...patches].sort((a, b) => comparePatchChronology(b, a)),
+  };
+}
+
+export function filterGridSeries(
+  series: GridSeries[],
+  gamesBySeries: Map<string, GridGame[]>,
+  query: string,
+  options: GridSeriesFilterOptions = {},
+): GridSeries[] {
   const normalized = query.trim().toLowerCase();
+  const sort = options.sort ?? 'newest';
+  const patchFilter = canonicalHubPatch(options.patch);
+  const byNewestWithTiebreak = (left: GridSeries, right: GridSeries) =>
+    right.scheduledStart.localeCompare(left.scheduledStart) || left.seriesId.localeCompare(right.seriesId);
   return series
     .filter((item) => {
-      if (!normalized) return true;
       const itemGames = gamesBySeries.get(item.seriesId) || [];
+      if (options.year && gridSeriesYear(item, gamesBySeries) !== options.year) return false;
+      if (options.region && gridSeriesRegion(item) !== options.region) return false;
+      if (options.event && gridSeriesLeagueCode(item) !== options.event) return false;
+      if (options.tier && options.tier !== 'all' && hubSeriesTier(item) !== options.tier) return false;
+      if (options.patch && (!patchFilter || !itemGames.some((game) => canonicalHubPatch(game.patch) === patchFilter))) return false;
+      if (!normalized) return true;
       return `${item.teams} ${item.event} ${item.stage} ${itemGames.map((game) => `${game.patch} ${game.startedAt} ${game.team1Name} ${game.team2Name} ${game.gameNumber}`).join(' ')}`
         .toLowerCase().includes(normalized);
     })
-    .sort((left, right) => right.scheduledStart.localeCompare(left.scheduledStart));
+    .sort((left, right) => {
+      if (sort === 'oldest') {
+        return left.scheduledStart.localeCompare(right.scheduledStart) || left.seriesId.localeCompare(right.seriesId);
+      }
+      if (sort === 'most-games') {
+        const gameDifference = (gamesBySeries.get(right.seriesId)?.length ?? 0) - (gamesBySeries.get(left.seriesId)?.length ?? 0);
+        return gameDifference || byNewestWithTiebreak(left, right);
+      }
+      return byNewestWithTiebreak(left, right);
+    });
 }
 
 export function getPlayerRoleSlots(team: SelectedTeam | null) {

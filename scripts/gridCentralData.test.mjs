@@ -131,17 +131,17 @@ test('reuses cached Central Data and refreshes it only when requested', async ()
   }
 });
 
-test('validates API credentials, dates, tournament names, and the default two-year window', async () => {
+test('validates API credentials, dates, tournament names, and the full-history discovery window', async () => {
   assert.equal(isAllowedGridTournament('LTA North · Split 2'), true);
   assert.equal(isAllowedGridTournament('Worlds'), false);
   assert.deepEqual(getDefaultGridDateWindow(new Date('2026-12-10T06:45:00Z')), {
-    from: '2024-12-10T06:45:00.000Z',
+    from: '2015-01-01T00:00:00.000Z',
     to: '2026-12-10T06:45:00.000Z',
   });
   await assert.rejects(() => discoverGridLoLSeries({ apiKey: '', fetchImpl: async () => assert.fail('must not fetch') }), /GRID_API_KEY/);
   await assert.rejects(() => discoverGridLoLSeries({ apiKey: 'key', from: 'invalid', fetchImpl: async () => assert.fail('must not fetch') }), /from must be a valid date/);
   await assert.rejects(() => discoverGridLoLSeries({ apiKey: 'key', from: '2026-01-01', to: '2025-01-01', fetchImpl: async () => assert.fail('must not fetch') }), /from must be earlier/);
-  await assert.rejects(() => discoverGridLoLSeries({ apiKey: 'key', now: new Date('2026-12-10'), from: '2020-01-01', fetchImpl: async () => assert.fail('must not fetch') }), /past-two-year window/);
+  await assert.rejects(() => discoverGridLoLSeries({ apiKey: 'key', now: new Date('2026-12-10'), from: '2010-01-01', fetchImpl: async () => assert.fail('must not fetch') }), /2015-01-01/);
 });
 
 test('reports GraphQL and HTTP failures without including credential material', async () => {

@@ -34,11 +34,26 @@ export interface DraftState {
   currentPickIndex: number;
 }
 
+export interface SeriesTeamAssignment {
+  id: string;
+  name: string;
+  region: string;
+}
+
+export interface SeriesGameTeamSides {
+  blue: SeriesTeamAssignment;
+  red: SeriesTeamAssignment;
+}
+
 export interface SeriesGameState extends Omit<DraftState, 'userSide' | 'firstSide'> {
   index: number;
   firstPickSide: TeamSide;
   status: SeriesGameStatus;
   winner?: TeamSide;
+  /** Per-game team-to-side assignment (next game only); defaults to setup teams. */
+  teamSides?: SeriesGameTeamSides;
+  /** User-adjusted champion roles for a completed draft, keyed by canonical role per side. */
+  completedRoleAssignments?: Record<TeamSide, Record<string, number | null>>;
 }
 
 export interface DraftSlotSwap {

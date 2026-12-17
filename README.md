@@ -2,6 +2,8 @@
 
 RIFT DRAFT is a League of Legends esports draft console and research workspace. It combines an interactive draft board with service-backed recommendations, series/Fearless support, and optional GRID-based match research. Recommendation scores are heuristic rankings, not calibrated win probabilities.
 
+The live app currently mounts the Draft Room and Match Data Hub; the Coach drawer is part of the Draft Room, while draft-review queues and model evaluation are offline research workflows, not a mounted review workspace. Patch Overview's sparse-patch presence projection is explicitly a heuristic estimate, separate from measured rates and live draft scoring; its current evidence limits and evaluation are documented in the [patch presence forecast guide](docs/patch-presence-forecast.md). See the [product and engineering roadmap](docs/roadmap.md) for evidence-gated future work, [product direction](docs/END_STATE.md) for the target state, and the [V2 implementation status](docs/recommendation-engine-v2-plan.md) for current recommendation capabilities and boundaries. Historical action-agreement or calibration metrics are not measures of draft quality or win probability.
+
 ## Run locally
 
 Requirements: Node.js 24 or newer and npm.

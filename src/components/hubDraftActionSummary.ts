@@ -5,6 +5,8 @@ export interface HubDraftActionSummary {
   type: 'pick' | 'ban';
   side: TeamSide;
   championId: number;
+  /** Recorded champion name for catalog-missing champions (rendered as-is). */
+  championName?: string;
   pickSlot?: number;
 }
 

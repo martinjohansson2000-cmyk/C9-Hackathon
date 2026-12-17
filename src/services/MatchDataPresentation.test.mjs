@@ -1,7 +1,167 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createSelectedTeam, explicitLaneFromRoles, filterGridSeries, getGridGameSides, getMatchDataHubView, groupGridGamesBySeries, orderPlayersByDraftRole, resolveExplicitPlayerRoles } from './MatchDataPresentation.ts';
+import { createSelectedTeam, explicitLaneFromRoles, filterGridSeries, getGridGameSides, getMatchDataHubView, gridSeriesRegion, groupGridGamesBySeries, listGridSeriesFilterOptions, normalizeMatchHubSeries, orderPlayersByDraftRole, resolveExplicitPlayerRoles } from './MatchDataPresentation.ts';
 import { normalizeExplicitRoleId } from '../core/draftCore.ts';
+import { classifyLeagueTier } from '../core/leagueTier.ts';
+
+test('hub game grouping deduplicates by canonical game identity', () => {
+  const first = game(1);
+  const duplicate = { ...game(1), startedAt: '2026-01-01T00:00:00Z' };
+  const whitespaceDuplicate = { ...game(1), gameId: ` ${first.gameId} ` };
+  const idless = { ...game(2), gameId: '' };
+  const idlessDuplicate = { ...game(2), gameId: '  ' };
+  const grouped = groupGridGamesBySeries([first, duplicate, whitespaceDuplicate, idless, idlessDuplicate, game(3, 'blue', 'series-2')]);
+  assert.deepEqual(grouped.get('series-1').map((entry) => entry.gameNumber), [1, 2]);
+  assert.equal(grouped.get('series-2').length, 1);
+});
+
+test('imported series normalize reversed team order, keep game sequence, and split distant rematches', () => {
+  const firstId = 'oe:hll-2026-spring-team-phantasma-valerion';
+  const reversedId = 'oe:hll-2026-spring-valerion-team-phantasma';
+  const series = [
+    { seriesId: firstId, event: 'HLL 2026', stage: 'HLL 2026 Spring', scheduledStart: '2026-11-29T12:00:00Z', teams: 'Team Phantasma vs Valerion', file: '' },
+    { seriesId: reversedId, event: 'HLL 2026', stage: 'HLL 2026 Spring', scheduledStart: '2026-11-29T15:00:00Z', teams: 'Valerion vs Team Phantasma', file: '' },
+    { seriesId: 'oe:hll-rematch', event: 'HLL 2026', stage: 'HLL 2026 Spring', scheduledStart: '2026-12-05T12:00:00Z', teams: 'Team Phantasma vs Valerion', file: '' },
+  ];
+  const importedGame = (seriesId, gameNumber, startedAt, team1Name, team2Name) => ({
+    ...game(gameNumber, 'blue', seriesId),
+    gameId: `${seriesId}-game-${gameNumber}`,
+    startedAt,
+    team1Name,
+    team2Name,
+  });
+  const sourceGames = [
+    importedGame(firstId, 2, '2026-11-29T13:00:00Z', 'Team Phantasma', 'Valerion'),
+    importedGame(reversedId, 3, '2026-11-29T16:00:00Z', 'Valerion', 'Team Phantasma'),
+    importedGame(firstId, 1, '2026-11-29T12:00:00Z', 'Team Phantasma', 'Valerion'),
+    importedGame('oe:hll-rematch', 1, '2026-12-05T12:00:00Z', 'Team Phantasma', 'Valerion'),
+  ];
+
+  const normalized = normalizeMatchHubSeries(series, sourceGames);
+  const groupedMatches = normalized.series.filter((entry) => entry.event === 'HLL 2026');
+  assert.equal(groupedMatches.length, 2, 'a date-distant rematch remains a separate series');
+  const set = groupedMatches.find((entry) => normalized.gamesBySeries.get(entry.seriesId)?.length === 3);
+  assert.ok(set);
+  const setGames = normalized.gamesBySeries.get(set.seriesId);
+  assert.deepEqual(setGames.map(({ gameNumber }) => gameNumber), [1, 2, 3]);
+  assert.equal(new Set(setGames.map(({ gameId }) => gameId)).size, 3, 'no imported games are duplicated or dropped');
+  assert.equal(set.tier, 'tier2_plus');
+});
+
+test('league tier classification keeps major circuits and internationals in Tier 1, excluding development leagues', () => {
+  assert.equal(classifyLeagueTier('LCK Spring 2026'), 'tier1');
+  assert.equal(classifyLeagueTier('Worlds 2026'), 'tier1');
+  assert.equal(classifyLeagueTier('Mid-Season Invitational'), 'tier1');
+  assert.equal(classifyLeagueTier('HLL 2026'), 'tier2_plus');
+  assert.equal(classifyLeagueTier('LCK Challengers League'), 'tier2_plus');
+  assert.equal(classifyLeagueTier('LCK CL'), 'tier2_plus');
+  assert.equal(classifyLeagueTier('LEC EMEA Masters'), 'tier2_plus');
+  assert.equal(classifyLeagueTier('LEC Academy / ERL'), 'tier2_plus');
+  assert.equal(classifyLeagueTier('Regional Invitational'), 'tier2_plus', 'unrecognized leagues are not assumed Tier 1');
+  assert.equal(classifyLeagueTier(''), 'tier2_plus', 'missing league metadata is not assumed Tier 1');
+  assert.equal(classifyLeagueTier(undefined), 'tier2_plus');
+
+  const unknownSeries = normalizeMatchHubSeries([{
+    seriesId: 'unknown-tier', event: 'Regional Invitational', stage: 'Final',
+    scheduledStart: '2026-01-01', teams: 'Alpha vs Beta', file: '', tier: 'tier1',
+  }], []);
+  assert.equal(unknownSeries.series[0].tier, 'tier2_plus', 'unrecognized event metadata cannot be promoted by a stale Tier 1 field');
+});
+
+test('series tier filtering composes with existing filters and keeps accurate game counts', () => {
+  const allSeries = [
+    { seriesId: 'tier1-lck', event: 'LCK Spring 2026', stage: 'Regular season', scheduledStart: '2026-03-01', teams: 'Alpha vs Beta', file: '' },
+    { seriesId: 'tier2-hll', event: 'HLL 2026', stage: 'Spring', scheduledStart: '2026-03-02', teams: 'Gamma vs Delta', file: '' },
+    { seriesId: 'tier1-worlds', event: 'Worlds 2026', stage: 'Final', scheduledStart: '2026-10-01', teams: 'Omega vs Sigma', file: '' },
+  ];
+  const gamesBySeries = new Map([
+    ['tier1-lck', [game(1, 'blue', 'tier1-lck'), game(2, 'blue', 'tier1-lck')]],
+    ['tier2-hll', [game(1, 'blue', 'tier2-hll'), game(2, 'blue', 'tier2-hll'), game(3, 'blue', 'tier2-hll')]],
+    ['tier1-worlds', [game(1, 'blue', 'tier1-worlds')]],
+  ]);
+  const visibleGames = (tier) => filterGridSeries(allSeries, gamesBySeries, '', { tier })
+    .reduce((total, item) => total + gamesBySeries.get(item.seriesId).length, 0);
+
+  assert.deepEqual(filterGridSeries(allSeries, gamesBySeries, '', { tier: 'tier1' }).map(({ seriesId }) => seriesId), ['tier1-worlds', 'tier1-lck']);
+  assert.deepEqual(filterGridSeries(allSeries, gamesBySeries, 'HLL', { tier: 'tier2_plus' }).map(({ seriesId }) => seriesId), ['tier2-hll']);
+  assert.equal(visibleGames('all'), 6);
+  assert.equal(visibleGames('tier1'), 3);
+  assert.equal(visibleGames('tier2_plus'), 3, 'Tier 2+ archive games remain independently browseable');
+});
+
+test('hub series filters combine year, event, and patch dropdown values', () => {
+  const mkSeries = (seriesId, event, scheduledStart) => ({ seriesId, event, stage: 'Groups', scheduledStart, teams: `${seriesId} teams`, file: '' });
+  const allSeries = [
+    mkSeries('s-2025-lck', 'LCK Spring 2025', '2025-02-01T00:00:00Z'),
+    mkSeries('s-2026-lck', 'LCK Spring 2026', '2026-02-01T00:00:00Z'),
+    mkSeries('s-worlds', 'Worlds 2026', '2026-10-01T00:00:00Z'),
+  ];
+  const gamesBySeries = new Map([
+    ['s-2025-lck', [game(1, 'blue', 's-2025-lck')]],
+    ['s-2026-lck', [game(1, 'blue', 's-2026-lck'), game(2, 'blue', 's-2026-lck')]],
+    ['s-worlds', [{ ...game(1, 'blue', 's-worlds'), patch: '16.20' }]],
+  ]);
+  gamesBySeries.get('s-2025-lck')[0].patch = '16.5';
+
+  const options = listGridSeriesFilterOptions(allSeries, gamesBySeries);
+  assert.deepEqual(options.years, ['2026', '2025']);
+  assert.deepEqual(options.regions, ['Korea', 'International']);
+  assert.equal(gridSeriesRegion({ event: 'LTA North · Split 2 2026' }), 'North America');
+  assert.equal(gridSeriesRegion({ event: 'LTA South · Split 1 2026' }), 'South America');
+  assert.equal(gridSeriesRegion({ event: 'LEC Spring 2026' }), 'EMEA');
+  assert.equal(gridSeriesRegion({ event: 'LPL Split 1 2026' }), 'China');
+  assert.equal(gridSeriesRegion({ event: 'LCS Lock In 2026' }), 'North America');
+  assert.deepEqual(
+    filterGridSeries(allSeries, gamesBySeries, '', { region: 'Korea' }).map((item) => item.seriesId),
+    ['s-2026-lck', 's-2025-lck'],
+    'region filter keeps only the mapped league region',
+  );
+  assert.deepEqual(options.events, ['International', 'LCK']);
+  assert.deepEqual(options.patches, ['26.20', '26.05', '26.01']);
+
+  assert.deepEqual(
+    filterGridSeries(allSeries, gamesBySeries, '', { year: '2026' }).map((item) => item.seriesId),
+    ['s-worlds', 's-2026-lck'],
+    'year filter keeps newest first by default',
+  );
+  assert.deepEqual(
+    filterGridSeries(allSeries, gamesBySeries, '', { event: 'International' }).map((item) => item.seriesId),
+    ['s-worlds'],
+  );
+  assert.deepEqual(
+    filterGridSeries(allSeries, gamesBySeries, '', { patch: '26.5' }).map((item) => item.seriesId),
+    ['s-2025-lck'],
+    'patch filter matches canonical labels across season formats',
+  );
+  assert.deepEqual(
+    filterGridSeries(allSeries, gamesBySeries, '', { sort: 'oldest' }).map((item) => item.seriesId),
+    ['s-2025-lck', 's-2026-lck', 's-worlds'],
+  );
+  assert.deepEqual(
+    filterGridSeries(allSeries, gamesBySeries, '', { sort: 'most-games' }).map((item) => item.seriesId),
+    ['s-2026-lck', 's-worlds', 's-2025-lck'],
+    'most-games sorts by count, then newest',
+  );
+});
+
+test('hub patch filters merge aliases and omit invalid historical identifiers', () => {
+  const series = [
+    { seriesId: 'legacy-2024', event: 'LCK 2024', stage: 'Final', scheduledStart: '2024-01-01', teams: 'Alpha vs Beta', file: '' },
+    { seriesId: 'canonical-2024', event: 'LCK 2024', stage: 'Final', scheduledStart: '2024-01-02', teams: 'Gamma vs Delta', file: '' },
+    { seriesId: 'invalid-2022', event: 'LCK 2022', stage: 'Final', scheduledStart: '2022-01-01', teams: 'Omega vs Sigma', file: '' },
+  ];
+  const gamesBySeries = new Map([
+    ['legacy-2024', [{ ...game(1, 'blue', 'legacy-2024'), patch: '14.3' }]],
+    ['canonical-2024', [{ ...game(1, 'blue', 'canonical-2024'), patch: '24.3' }]],
+    ['invalid-2022', [{ ...game(1, 'blue', 'invalid-2022'), patch: '12.24' }]],
+  ]);
+
+  assert.deepEqual(listGridSeriesFilterOptions(series, gamesBySeries).patches, ['14.3']);
+  assert.deepEqual(filterGridSeries(series, gamesBySeries, '', { patch: '24.3' }).map(({ seriesId }) => seriesId), [
+    'canonical-2024', 'legacy-2024',
+  ]);
+  assert.deepEqual(filterGridSeries(series, gamesBySeries, '', { patch: '12.24' }), []);
+});
 
 test('Match Data Hub waits for the GRID request before choosing an empty or populated view', () => {
   assert.equal(getMatchDataHubView(true, 0), 'loading');

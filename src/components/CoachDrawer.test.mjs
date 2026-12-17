@@ -57,6 +57,7 @@ function makeScoutingGame(gameNumber) {
     gameId: `game-${gameNumber}`,
     gameNumber,
     patch: '16.1',
+    event: 'LCK',
     startedAt: `2026-01-0${gameNumber}T10:00:00Z`,
     actions: getDraftSequence('blue').map(({ side, type }, index) => {
       if (type === 'pick') {
@@ -178,7 +179,7 @@ test('Patch Overview defaults to setup patch and exposes slice filters, patch pu
             event: position === 0 ? 'LCK Spring' : 'LEC Spring',
             winnerTeamId: position % 2 === 0 ? 'blue-grid' : 'red-grid',
           })),
-          { ...index.scoutingGames[0], gameId: 'mover-prior-game', patch: '15.24', event: 'LCK Spring' },
+          { ...index.scoutingGames[0], gameId: 'mover-prior-game', patch: '15.24', event: 'LCK Spring', startedAt: '2025-12-20T10:00:00Z' },
         ],
       },
     },
@@ -192,14 +193,18 @@ test('Patch Overview defaults to setup patch and exposes slice filters, patch pu
   const filterRow = markup.match(/<section class="patch-overview-filters"[^>]*>[\s\S]*?<\/section>/)?.[0] ?? '';
   assert.doesNotMatch(filterRow, /ROLE|SORT BY/);
   assert.doesNotMatch(markup, /Patch overview role filter|Patch overview sort order/);
-  assert.match(markup, /selected=""?[^>]*>26\.1|<option value="26\.1" selected/);
-  assert.match(markup, /SETUP PATCH · 26\.1/);
+  assert.match(markup, /selected=""?[^>]*>26\.01|<option value="26\.01" selected/);
+  assert.match(markup, /SETUP PATCH · 26\.01/);
   assert.match(markup, /Patch Overview starts on the Setup patch\. Switching this local filter does not change Setup or Draft Approach\./);
   assert.match(markup, /Sort by CHAMPION \/ ROLE descending/);
   assert.match(markup, /Sort by PRESENCE % descending/);
   assert.match(markup, /aria-sort="descending"/);
   assert.match(markup, /Sort meta movers by CHAMPION \/ ROLE descending/);
   assert.match(markup, /Sort meta movers by PROJECTED PRESENCE % descending/);
+  assert.match(markup, /aria-label="Meta Movers role filter"/);
+  const moverRoleControls = markup.match(/<div class="patch-overview-role-filter"[^>]*>[\s\S]*?<\/div>/)?.[0] ?? '';
+  assert.equal((moverRoleControls.match(/<button\b/g) ?? []).length, 6, 'Meta Movers exposes All Roles and the five canonical role filters');
+  for (const role of ['All Roles', 'TOP', 'JUNGLE', 'MID', 'BOT', 'SUPPORT']) assert.ok(moverRoleControls.includes(`>${role}</button>`));
   assert.match(markup, /class="patch-overview-mover-table"/);
   assert.match(markup, /class="patch-overview-mover-champion-button"/);
   assert.match(markup, /aria-label="Show expected presence details for [^"]+" aria-expanded="false"/);
@@ -236,23 +241,32 @@ test('Patch Overview defaults to setup patch and exposes slice filters, patch pu
   assert.doesNotMatch(zeroGameMarkup, /META MOVERS|RISING PRESENCE|FALLING PRESENCE|Waiting for recorded professional games on this patch/);
   assert.doesNotMatch(zeroGameMarkup, /class="mono falling">-[\d.]+ pp/);
   assert.match(zeroGameMarkup, /PATCH 26\.24 · 0G · NO PRO GAMES/);
+  assert.match(zeroGameMarkup, /BLUE —/);
+  assert.match(zeroGameMarkup, /RED —/);
+  assert.doesNotMatch(zeroGameMarkup, /BLUE 0\.0%|RED 0\.0%/, 'zero-game win rates remain unavailable rather than appearing as measured zero');
   assert.match(zeroGameMarkup, /PREDICTED PATCH EFFECTS/);
+  assert.doesNotMatch(zeroGameMarkup, /Projected split:/, 'pick/ban projections are limited to expanded champion details');
+  assert.doesNotMatch(zeroGameMarkup, /Projected (?:pick|ban) presence rises/, 'pick/ban shift reasoning stays inside the collapsed champion detail');
+  assert.match(zeroGameMarkup, /Baseline comparison \(presence MAE; calibration for presence ≥5%\)/);
+  assert.match(zeroGameMarkup, /Brier —, log loss —/, 'calibration is unavailable when this slice has no scored forecasts');
   assert.match(zeroGameMarkup, /class="patch-overview-projection-table"/);
   assert.match(zeroGameMarkup, /Sort predicted patch effects by CHAMPION descending/);
   assert.match(zeroGameMarkup, /Sort predicted patch effects by PROJECTED PRESENCE % descending/);
   assert.match(zeroGameMarkup, /Sort predicted patch effects by EST\. CHANGE FROM LAST PRO descending/);
   assert.match(zeroGameMarkup, /aria-sort="descending"/);
   assert.doesNotMatch(zeroGameMarkup, /OBSERVED · 0 GAMES · WIN RATE — · TREND —/);
-  assert.match(zeroGameMarkup, /No professional games have been recorded on patch 26\.24 yet, so these are pre-patch estimates—not observed match results\./);
-  assert.match(zeroGameMarkup, /Duo-partner buffs, series-depth role demand, and walk-forward calibration inform the projections\./);
-  assert.match(zeroGameMarkup, /WALK-FORWARD LOW · \d+ FORECASTS/);
-  assert.match(zeroGameMarkup, /class="patch-overview-projection-confidence confidence-low"[^>]*>Low confidence<\/span>/);
+  assert.match(zeroGameMarkup, /No professional games have been recorded on patch 26\.24 yet\. These pre-series estimates use the recent 2025\+ Tier 1 baseline from 26\.23\./);
+  assert.match(zeroGameMarkup, /Predictions are not observed match results\. Historical pre-2025 pairs are used only for patch-delta calibration/);
+  assert.match(zeroGameMarkup, /WALK-FORWARD LOW · SPEARMAN/);
+  assert.match(zeroGameMarkup, /class="patch-overview-projection-confidence confidence-low"[^>]*>Low<\/span>/);
+  assert.match(zeroGameMarkup, /class="[^"]*patch-overview-projection-uncertainty[^"]*"[^>]*>±\d+\.\d+ pp<\/small>/);
   assert.doesNotMatch(zeroGameMarkup, /SORT BY|Patch overview projection sort order|Role \(TOP → SUPPORT\)|Role \(SUPPORT → TOP\)/);
   assert.match(zeroGameMarkup, /PROJECTED PRESENCE/);
   const projectionRoleControls = zeroGameMarkup.match(/<div class="patch-overview-role-filter"[^>]*>[\s\S]*?<\/div>/)?.[0] ?? '';
   assert.match(projectionRoleControls, /aria-label="Patch Overview role filters; click the active role again to clear"/);
-  assert.equal((projectionRoleControls.match(/<button\b/g) ?? []).length, 5, 'role filters expose only the five canonical role buttons');
-  assert.doesNotMatch(projectionRoleControls, /ROLE\s*·|ALL ROLES/, 'role controls show only the role buttons without a redundant role label');
+  assert.equal((projectionRoleControls.match(/<button\b/g) ?? []).length, 6, 'projection controls expose All champions and the five canonical role buttons');
+  assert.match(projectionRoleControls, /aria-label="Show all champions"[^>]*aria-pressed="true"[^>]*>All champions<\/button>/);
+  assert.doesNotMatch(projectionRoleControls, /ROLE\s*·|ALL ROLES/, 'projection role controls avoid a redundant role label');
   for (const role of ['TOP', 'JUNGLE', 'MID', 'BOT', 'SUPPORT']) assert.match(projectionRoleControls, new RegExp(`>${role}<\\/button>`));
   assert.ok(projectionRoleControls.indexOf('>TOP</button>') < projectionRoleControls.indexOf('>JUNGLE</button>'));
   assert.ok(projectionRoleControls.indexOf('>JUNGLE</button>') < projectionRoleControls.indexOf('>MID</button>'));
@@ -270,13 +284,36 @@ test('Patch Overview defaults to setup patch and exposes slice filters, patch pu
   assert.match(projectionChampionButtons[0], /aria-expanded="false"/);
   assert.match(projectionChampionButtons[0], /aria-controls="patch-overview-projection-detail-\d+"/);
   assert.doesNotMatch(projectionChampionButtons[0], /<small/, 'champion subtext is removed from the closed row');
+  assert.ok(projectionChampionButtons.every((button) => (button.match(/projection-early-tag/g) ?? []).length <= 1), 'collapsed rows show at most one concise signal tag');
   const componentSource = await readFile(new URL('./CoachDrawer.tsx', import.meta.url), 'utf8');
+  assert.match(componentSource, /onClick=\{\(\) => setRoleFilter\('ALL'\)\}/, 'All champions clears the role-scoped projection filter');
+  assert.match(componentSource, /Game 1 presence:[\s\S]*deeper Fearless games \(G2–G5\)/, 'the expanded explanation keeps fresh-draft and Fearless-depth evidence separate');
+  assert.match(componentSource, /earlyCounterWinRate[\s\S]*earlyCounterGames/, 'counter wording displays measured rate and sample only');
   assert.match(componentSource, /onClick=\{\(\) => setExpandedProjectionKey\(isExpanded \? null : key\)\}/, 'champion click toggles its estimate explanation');
   assert.match(componentSource, /className="patch-overview-projection-detail patch-overview-mover-detail"[\s\S]*?initial=\{\{ height: 0, opacity: 0, y: -4 \}\}[\s\S]*?animate=\{\{ height: 'auto', opacity: 1, y: 0 \}\}[\s\S]*?exit=\{\{ height: 0, opacity: 0, y: -4 \}\}/, 'estimate details enter and exit with an animation');
+  assert.match(componentSource, /Different roster · \$\{yearRosterContinuity\.matchedPlayers\}\/5 players match current lineup/);
+  assert.match(componentSource, /Pre-Fearless era · turn-order inference excluded/);
   assert.match(componentSource, /EST\. CHANGE FROM LAST PRO/);
+  assert.match(componentSource, /Weighted last-pro baseline across/);
+  assert.match(componentSource, /formatPatchPresenceSplitShift\([\s\S]*?entry\.baselinePickRate[\s\S]*?entry\.baselineBanRate[\s\S]*?entry\.projectedPickRate[\s\S]*?entry\.projectedBanRate/,
+    'pick/ban movement explanation is generated from baseline and projected rates only');
+  assert.match(componentSource, /\{splitShiftNote && <p className="patch-overview-detail-copy">\{splitShiftNote\}<\/p>\}/,
+    'opposing movement explanation is rendered only in the expanded detail panel');
+  assert.match(componentSource, /Primary role: \{entry\.primaryRole \?\? 'Unassigned'\} · recency-weighted 2025\+ Tier 1 role profile/);
+  assert.match(componentSource, /entry\.emergingRoles\.map\(\(candidate\)/, 'expanded estimates show candidate role evidence and sample caveats');
+  assert.match(componentSource, /Direct patch notes explicitly scoped to this role/);
+  assert.match(componentSource, /role-scoped item\/build evidence was available/);
+  assert.match(componentSource, /item\.buildCount\}\/\$\{item\.gameCount\}/, 'item evidence reports build counts and sample size');
+  assert.match(componentSource, /sample shrinkage \(reliability/);
+  assert.match(componentSource, /small sample; damped/);
+  assert.match(componentSource, /No measured same-role matchup context was available/);
+  assert.match(componentSource, /Dominant recency-weighted role in 2025\+ Tier 1 games/);
   assert.match(componentSource, /formatPatchOverviewRoleFitNote\(entry\.roleHistoryCounts, entry\.roleShares, roleFilter === 'ALL' \? undefined : roleFilter\)/, 'expanded estimates explain the role fit using recorded pro role assignments');
+  assert.match(componentSource, /patch-to-patch variation ±\{entry\.baselinePresenceStdDevPp\.toFixed\(1\)\} pp/);
+  assert.match(componentSource, /Game 1 presence:[\s\S]*deeper Fearless games \(G2–G5\)/, 'the explanation separates exact Game 1 and deeper Fearless evidence');
   assert.match(componentSource, /formatPatchOverviewCauseDescription\(cause, entry\.championName\)/, 'expanded cause rows use natural-language descriptions');
-  assert.match(componentSource, /fitPatchImpactCalibration\(games, PATCH_BALANCE_FEED, \{ cohortLeague: leagueFilter \}\)/, 'the selected Patch Overview league calibrates against its cohort with global shrinkage');
+  assert.match(componentSource, /patchBalanceFeed: PATCH_BALANCE_FEED/, 'the patch predictor receives the structured balance feed');
+  assert.doesNotMatch(componentSource, /fitPatchImpactCalibration\(tierOnePatchOverviewGames\(games\)/, 'the component does not fit calibration on the selected target patch and leak its outcomes into forecasts');
   assert.doesNotMatch(componentSource, /ROLE LIKELIHOOD ·|PREDICTED MATCHUP RIPPLE \$\{|PROJECTED SYSTEM EXPOSURE \$\{/);
   const css = await readFile(new URL('../App.css', import.meta.url), 'utf8');
   const sharedCss = await readFile(new URL('../index.css', import.meta.url), 'utf8');
@@ -284,7 +321,8 @@ test('Patch Overview defaults to setup patch and exposes slice filters, patch pu
   assert.match(css, /--type-helper:\s*\.8125rem/);
   assert.match(sharedCss, /\.app-main p, \.coach-content p, \.hub-page p \{ font-size: var\(--type-body\);/);
   assert.match(sharedCss, /\.app-header \.brand \{ font-size: var\(--type-label\); \}/);
-  assert.match(sharedCss, /\.app-header \.nav-button, \.coach-tab, \.side-switch \{ font-size: var\(--type-control\); \}/);
+  assert.match(sharedCss, /\.app-header \.nav-button, \.coach-tab \{ font-size: var\(--type-control\); \}/);
+  assert.doesNotMatch(sharedCss, /\.side-switch \{/, 'no side-switch styles remain for the removed coach-header selector');
   assert.match(sharedCss, /\.coach-content table th \{ font-size: var\(--type-table-header\);/);
   assert.match(sharedCss, /\.coach-content table td \{ font-size: var\(--type-table-cell\);/);
   assert.match(sharedCss, /\.coach-content \.patch-overview-projection-values strong \{[^}]*font-variant-numeric: tabular-nums; white-space: nowrap;/);
@@ -298,6 +336,46 @@ test('Patch Overview defaults to setup patch and exposes slice filters, patch pu
   const emptyMarkup = renderTab('patch-overview', { ...baseProps, tab: 'patch-overview', hasTeams: false, insights: null });
   assert.match(emptyMarkup, /0 ELIGIBLE GAMES/);
   assert.doesNotMatch(emptyMarkup, /Select both teams|NaN|Infinity|undefined/);
+});
+
+test('Predicted Patch Effects renders through ten target games and hides after the limit', () => {
+  const referenceGame = {
+    ...makeScoutingGame(1),
+    gameId: 'projection-gate-reference',
+    seriesId: 'projection-gate-reference-series',
+    patch: '16.1',
+  };
+  const targetGames = (count) => Array.from({ length: count }, (_, index) => ({
+    ...makeScoutingGame(index + 1),
+    gameId: `projection-gate-target-${index}`,
+    seriesId: `projection-gate-target-series-${index}`,
+    patch: '16.2',
+    event: 'LCK Spring',
+    startedAt: `2026-01-${String(index + 4).padStart(2, '0')}T10:00:00Z`,
+  }));
+  const renderGames = (scoutingGames) => renderTab('patch-overview', {
+    ...populatedApproachProps,
+    selectedPatch: '16.2',
+    insights: {
+      ...populatedApproachProps.insights,
+      draftTurnIndex: {
+        ...populatedApproachProps.insights.draftTurnIndex,
+        patchesByRecency: ['16.2', '16.1'],
+        scoutingGames: [referenceGame, ...scoutingGames],
+      },
+    },
+  });
+  const atLimitMarkup = renderGames(targetGames(10));
+  const overLimitMarkup = renderGames(targetGames(11));
+
+  assert.match(atLimitMarkup, /PREDICTED PATCH EFFECTS/);
+  assert.match(atLimitMarkup, /PROJECTED · 10G/);
+  assert.doesNotMatch(overLimitMarkup, /PREDICTED PATCH EFFECTS/);
+  assert.doesNotMatch(atLimitMarkup, /NaN|Infinity|undefined/);
+  assert.match(atLimitMarkup, /Evidence tiers are not probabilities/);
+  assert.match(atLimitMarkup, /Walk-forward confidence-tier diagnostics/);
+  assert.match(atLimitMarkup, /High-tier MAE ordering is not validated yet/);
+  assert.match(atLimitMarkup, />Low</);
 });
 
 test('Patch Overview role badges use per-game played roles instead of champion catalog flex roles', () => {
@@ -336,7 +414,7 @@ test('Opponent data window uses the patch selected in setup instead of the newes
   };
   const markup = renderTab('opponent', setupPatchProps);
 
-  assert.match(markup, /Setup patch · 26\.1/, 'the default data-window choice names the setup patch using its normalized display label');
+  assert.match(markup, /Setup patch · 26\.01/, 'the default data-window choice names the setup patch using its normalized display label');
   assert.match(markup, /BASED ON 3 DRAFTS/, 'opponent scouting is filtered to the three setup-patch drafts, not the newest-patch draft');
 });
 
@@ -419,6 +497,7 @@ test('rank rows #4+ omit inline role labels and bars fill to the displayed rate'
     gameId: `game-${n}`,
     gameNumber: 1,
     patch: '16.1',
+    event: 'LCK Spring 2026',
     startedAt: `2026-01-0${n}T10:00:00Z`,
     actions: [11, 22, 33, 44].map((championId, i) => ({
       sequenceNumber: i * 2 + 1, teamId: 'red-grid', side: 'red', type: 'pick', championId, pickSlot: i + 1,
@@ -635,7 +714,14 @@ test('Patch Overview and Draft Approach label counter-nerf matchup ripples as pr
   assert.doesNotMatch(approachMarkup, /<select\b|<input\b|PROJECTED MATCHUP RIPPLE|PROJECTED ITEM\/SYSTEM EXPOSURE|NaN|Infinity|undefined/);
 });
 
-test('Draft Approach renders deterministic profile-backed plans without telemetry walls', () => {
+test('Draft Approach renders deterministic Tier 1-backed plans and ignores lower-tier games', () => {
+  const lowerTierGame = {
+    ...makeScoutingGame(4),
+    seriesId: 'hll-series',
+    gameId: 'hll-game',
+    event: 'HLL 2026',
+    patch: '26.24',
+  };
   const liveApproachProps = {
     ...populatedApproachProps,
     insights: {
@@ -643,11 +729,11 @@ test('Draft Approach renders deterministic profile-backed plans without telemetr
       draftTurnIndex: {
         ...populatedApproachProps.insights.draftTurnIndex,
         patchesByRecency: ['26.24'],
-        scoutingGames: populatedApproachProps.insights.draftTurnIndex.scoutingGames.map((entry) => ({
+        scoutingGames: [...populatedApproachProps.insights.draftTurnIndex.scoutingGames.map((entry) => ({
           ...entry,
           patch: '26.24',
           winnerTeamId: entry.gameNumber === 2 ? 'red-grid' : 'blue-grid',
-        })),
+        })), lowerTierGame],
       },
       patchMetaByChampion: {
         ...populatedApproachProps.insights.patchMetaByChampion,
@@ -671,6 +757,7 @@ test('Draft Approach renders deterministic profile-backed plans without telemetr
   assert.match(firstRender, /Plan 2/);
   assert.match(firstRender, /Plan 3/);
   assert.match(firstRender, /B1/);
+  assert.match(firstRender, /uses 3 confirmed indexed professional games/, 'HLL records do not inflate the Coach tab patch sample');
   assert.doesNotMatch(firstRender, /draft-approach-controls|aria-label="Side for this plan"|aria-label="Patch cohort scope"|<select\b|<input\b/);
   assert.doesNotMatch(firstRender, /MUST BAN|EARLY ANCHOR|FLEX WEAPON|GLOBAL PATCH POWER|PATCH GAP|NaN|undefined/);
 });
@@ -681,8 +768,36 @@ test('Draft Approach adds a concise New-patch Watch only when the selected patch
   assert.match(markup, /New-patch watch/);
   assert.match(markup, /No professional games are indexed on patch/);
   assert.match(markup, /<span class="mono tabular-nums">26\.24<\/span>/);
-  assert.match(markup, /26\.1<\/span> is the latest populated patch/);
+  assert.match(markup, /26\.01<\/span> is the latest populated patch/);
   assert.doesNotMatch(markup, /Patch cohort scope|Patch gap|DEFAULT ±7pp PRIOR|<select\b|<input\b|NaN|undefined/);
+});
+
+test('Draft Approach summary shows index freshness, per-team patch counts, first pick, and Fearless locks', () => {
+  const priorGame = {
+    index: 0, gameNumber: 1, status: 'complete', firstPickSide: 'blue', phase: 'complete', side: 'blue',
+    bans: { blue: [], red: [] },
+    picks: { blue: [{ championId: 22, order: 1, slot: 0 }], red: [{ championId: 11, order: 2, slot: 0 }] },
+    completedRoleAssignments: { blue: { Top: 22 }, red: { Mid: 11 } },
+    fearlessPool: null, history: [], redoStack: [], slotHistory: [], slotRedoStack: [], currentBanIndex: 0, currentPickIndex: 0,
+  };
+  const currentGame = { ...priorGame, index: 1, gameNumber: 2, status: 'drafting', firstPickSide: 'red', phase: 'ban' };
+  const markup = renderTab('approach', {
+    ...populatedApproachProps,
+    selectedPatch: '26.24',
+    state: { ...baseProps.state, gameNumber: 2, firstSide: 'red', fearlessPool: [33, 44] },
+    game: currentGame,
+    series: [priorGame, currentGame],
+  });
+
+  assert.match(markup, /Index updated Jan 1, 2026/, 'summary surfaces the draft-turn index generatedAt date');
+  assert.match(markup, /involving Blue Org/, 'summary separates the coached team’s patch games');
+  assert.match(markup, /involving Red Org/, 'summary separates the opponent’s patch games');
+  assert.match(markup, /Red Side picks first/, 'summary names the actual first-pick side');
+  assert.match(markup, /2 champions locked from earlier drafts are out of this game/, 'prior Fearless picks are reported as locked context');
+  assert.match(markup, /Roles you set earlier are reflected below/, 'coach summary surfaces the user’s finished-draft role calls');
+  assert.match(markup, /Shared Priority \(Top\)/, 'prior role summary names the champion placed on Top');
+  assert.match(markup, /Comfort Threat \(Mid\)/, 'prior role summary names the champion placed on Mid');
+  assert.doesNotMatch(markup, /NaN|undefined/);
 });
 
 test('Review audits selected replay actions, threat stats, and available next-game sequence', () => {
@@ -837,6 +952,32 @@ test('Live tab renders Turn-0 opening guidance from the Draft Approach plan befo
   assert.match(markup, /Must Ban Comfort Threat/);
 });
 
+test('Live Turn-0 advice excludes champions locked by earlier Fearless drafts', () => {
+  const priorGame = {
+    index: 0, gameNumber: 1, status: 'complete', firstPickSide: 'blue', phase: 'complete', side: 'blue',
+    bans: { blue: [], red: [] },
+    picks: { blue: [{ championId: 11, order: 1, slot: 0 }], red: [] },
+    fearlessPool: null, history: [], redoStack: [], slotHistory: [], slotRedoStack: [], currentBanIndex: 0, currentPickIndex: 0,
+  };
+  const currentGame = { ...priorGame, index: 1, gameNumber: 2, status: 'drafting', firstPickSide: 'red', phase: 'setup', picks: { blue: [], red: [] } };
+  const markup = renderTab('live', {
+    ...populatedApproachProps,
+    state: {
+      userSide: 'blue', side: 'blue', phase: 'ban', gameNumber: 2, firstSide: 'red',
+      history: [], redoStack: [], slotHistory: [], slotRedoStack: [],
+      bans: { blue: [], red: [] }, picks: { blue: [], red: [] }, fearlessPool: [22, 33], currentBanIndex: 0, currentPickIndex: 0,
+    },
+    game: currentGame,
+    series: [priorGame, currentGame],
+    decision: undefined,
+    scenarios: [],
+    canLockRecommendation: false,
+  });
+  assert.doesNotMatch(markup, /OPENING BAN · Comfort Threat/, 'locked champion is not recommended as a ban');
+  assert.doesNotMatch(markup, /Must Ban Comfort Threat/);
+  assert.match(markup, /No recommendations are available for this position/, 'with the locked comfort removed, no substitute opening call is invented');
+});
+
 test('coach drawer renders all five clickable section tabs with the active tab selected', () => {
   const markup = renderTab('approach', { ...populatedApproachProps, onTabChange: () => {} });
   for (const [id, label] of [['opponent', 'OPPONENT'], ['patch-overview', 'PATCH OVERVIEW'], ['approach', 'DRAFT APPROACH'], ['live', 'LIVE DRAFT'], ['review', 'REVIEW']]) {
@@ -845,6 +986,7 @@ test('coach drawer renders all five clickable section tabs with the active tab s
   assert.match(markup, /coach-tab-approach[^>]*aria-selected="true"/);
   assert.match(markup, /coach-tab-live[^>]*aria-selected="false"/);
   assert.match(markup, /coach-tab-opponent[^>]*aria-selected="false"/);
+  assert.doesNotMatch(markup, /coaching-side-switch|aria-label="Coaching side"/, 'side selection lives in setup, not in the coach tab');
 });
 
 test('replay component renders ten estimated player markers, fixed six-slot inventories, trinkets, spells, and metric fallbacks', () => {

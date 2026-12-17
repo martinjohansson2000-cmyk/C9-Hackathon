@@ -9,6 +9,8 @@ import { validateDraftActionSequence } from '../src/core/draftCore.ts';
 import { parseCsvRows } from '../src/core/csv.ts';
 import { DraftTurnActionSchema, PatchVersionSchema } from '../src/core/ingestionSchemas.ts';
 import { DRAFT_TURN_INDEX_VERSION } from '../src/services/DraftTurnHistory.ts';
+import { dedupeGamesByCanonicalKey } from '../src/core/gameIdentity.ts';
+import { formatPatchLabel, parsePatchKey } from '../src/core/patchMeta.ts';
 import { registerPipelineManifest } from './pipelineManifest.mjs';
 import { aggregateNumericRows } from './duckdbAnalytics.mjs';
 
@@ -29,6 +31,11 @@ export function draftTurnIndexManifestOutputs(cacheOnly = false, skipPickCache =
 }
 
 const parseCsv = (text) => parseCsvRows(text, { stripBom: false, trimCells: true });
+
+export function canonicalPatchId(patch) {
+  const rawPatch = String(patch ?? '').trim();
+  return parsePatchKey(rawPatch) ? formatPatchLabel(rawPatch) : '';
+}
 
 function sideForTeam(game, teamId) {
   if (teamId === game.team1Id) return game.team1Side;
@@ -109,16 +116,50 @@ function toDraftActions(gameState, championIds) {
   })).sort((left, right) => left.sequenceNumber - right.sequenceNumber);
 }
 
-export function toDraftScoutingGame(game, actions, event) {
+export function toDraftScoutingGame(game, actions, event, gameState, championIds = new Map()) {
   let pickSlot = 0;
+  const startedAt = game.startedAt || game.started_at;
+  const seasonYear = startedAt && Number.isFinite(Date.parse(startedAt)) ? new Date(startedAt).getUTCFullYear() : undefined;
+  const stateTeams = Array.isArray(gameState?.teams) ? gameState.teams : [];
+  const hasItemData = stateTeams.some((team) => (Array.isArray(team?.players) ? team.players : []).some((player) =>
+    Array.isArray(player?.inventory?.items) || Array.isArray(player?.items)));
+  const itemParticipants = stateTeams.flatMap((team) =>
+    (Array.isArray(team?.players) ? team.players : []).flatMap((player) => {
+      const inventory = player?.inventory;
+      const items = Array.isArray(inventory?.items) ? inventory.items
+        : Array.isArray(player?.items) ? player.items : undefined;
+      const championKey = String(player?.character?.id ?? player?.characterId ?? '');
+      const championId = championIds.get(championKey)
+        ?? (Number.isSafeInteger(Number(championKey)) && Number(championKey) > 0 ? Number(championKey) : undefined);
+      if (!items || !championId) return [];
+      const itemIds = [...new Set(items.flatMap((item) => {
+        const id = item?.numericId ?? item?.itemId ?? item?.id;
+        return typeof id === 'string' || (typeof id === 'number' && Number.isSafeInteger(id) && id > 0)
+          ? [String(id).trim()]
+          : [];
+      }).filter(Boolean))];
+      const itemNames = [...new Set(items.flatMap((item) => typeof item?.name === 'string' && item.name.trim()
+        ? [item.name.trim()]
+        : []))];
+      return [{ championId, hasItemData: true, itemIds, itemNames }];
+    }));
   return {
     seriesId: String(game.seriesId || game.series_id || ''),
     gameId: String(game.gameId || game.game_id || ''),
     gameNumber: Number(game.gameNumber || game.game_number),
+    source: 'grid',
+    ...(game.team1Id || game.team1_id ? { team1Id: String(game.team1Id || game.team1_id) } : {}),
+    ...(game.team2Id || game.team2_id ? { team2Id: String(game.team2Id || game.team2_id) } : {}),
+    ...(game.team1Name || game.team1_name ? { team1Name: String(game.team1Name || game.team1_name) } : {}),
+    ...(game.team2Name || game.team2_name ? { team2Name: String(game.team2Name || game.team2_name) } : {}),
+    ...(seasonYear ? { seasonYear, isFearlessEra: seasonYear >= 2025 } : {}),
+    hasExactPickOrder: true,
     ...(event ? { event: String(event) } : {}),
-    ...(game.patch ? { patch: String(game.patch) } : {}),
+    ...(canonicalPatchId(game.patch) ? { patch: canonicalPatchId(game.patch) } : {}),
     ...(game.startedAt || game.started_at ? { startedAt: String(game.startedAt || game.started_at) } : {}),
     ...(game.winnerTeamId || game.winner_team_id ? { winnerTeamId: String(game.winnerTeamId || game.winner_team_id) } : {}),
+    hasItemData,
+    ...(itemParticipants.length ? { itemParticipants } : {}),
     actions: actions.map((action) => ({
       sequenceNumber: Number(action.sequenceNumber),
       teamId: String(action.teamId),
@@ -245,6 +286,7 @@ export async function buildDraftTurnIndex({ cacheOnly = false, skipPickCache = f
     .filter((game) => game.title === 'lol' && game.finished === 'True')
     .map((game) => ({
       ...game,
+      patch: canonicalPatchId(game.patch),
       seriesId: game.series_id,
       gameId: game.game_id,
       gameNumber: Number(game.game_number),
@@ -255,13 +297,20 @@ export async function buildDraftTurnIndex({ cacheOnly = false, skipPickCache = f
       team2Id: game.team2_id,
       team2Side: game.team2_side,
     }));
+  const dedupedGames = dedupeGamesByCanonicalKey(games);
+  const duplicateGamesSkipped = games.length - dedupedGames.length;
   const gamesBySeries = new Map();
-  for (const game of games) {
+  for (const game of dedupedGames) {
     const seriesGames = gamesBySeries.get(game.series_id) || [];
     seriesGames.push(game);
     gamesBySeries.set(game.series_id, seriesGames);
   }
-  const seriesRows = parseCsv(seriesText).filter((series) => gamesBySeries.has(series.series_id));
+  const seenSeriesIds = new Set();
+  const seriesRows = parseCsv(seriesText).filter((series) => {
+    if (!series.series_id || seenSeriesIds.has(series.series_id)) return false;
+    seenSeriesIds.add(series.series_id);
+    return gamesBySeries.has(series.series_id);
+  });
   const championIds = new Map(JSON.parse(championText).map((champion) => [champion.gridId, champion.id]));
   const latestByPatch = new Map();
   for (const game of games) {
@@ -280,7 +329,8 @@ export async function buildDraftTurnIndex({ cacheOnly = false, skipPickCache = f
   const generatedAt = new Date();
   const audit = {
     seriesRead: 0,
-    completedGames: games.length,
+    duplicateGamesSkipped,
+    completedGames: dedupedGames.length,
     indexedGames: 0,
     invalidDrafts: 0,
     invalidPatchGames: 0,
@@ -342,7 +392,7 @@ export async function buildDraftTurnIndex({ cacheOnly = false, skipPickCache = f
         continue;
       }
       addPickTurns(turns, game, actions, patchesByRecency, generatedAt, pickMetricRows);
-      scoutingGames.push(toDraftScoutingGame(game, actions, series.event));
+      scoutingGames.push(toDraftScoutingGame(game, actions, series.event, gameState, championIds));
       audit.indexedGames += 1;
     }
   }

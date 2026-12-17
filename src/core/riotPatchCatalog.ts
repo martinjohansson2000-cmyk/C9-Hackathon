@@ -32,21 +32,23 @@ export function parseRiotPatchVersions(versions: unknown): string[] {
   for (const version of versions) {
     if (typeof version !== 'string') continue;
 
-    const earlyBuild = version.match(/^0\.(151|152|153|154)\.\d+$/);
+    const earlyBuild = version.match(/^v?0\.(151|152|153|154)\.\d+$/i);
     if (earlyBuild) {
       patches.add(`1.0.0.${earlyBuild[1]}`);
       continue;
     }
 
-    const legacyPatch = version.match(/^lolpatch_(\d{1,2})\.(\d{1,2})$/);
+    const legacyPatch = version.match(/^v?lolpatch_(\d{1,2})\.(\d{1,2})$/i);
     if (legacyPatch) {
-      patches.add(formatPatchLabel(version));
+      const patch = formatPatchLabel(version);
+      if (parsePatchKey(patch)) patches.add(patch);
       continue;
     }
 
-    const release = version.match(/^(\d{1,2})\.(\d{1,2})\.\d+(?:\.\d+)*$/);
+    const release = version.match(/^v?(\d{1,2})\.(\d{1,2})\.\d+(?:\.\d+)*$/i);
     if (!release || Number(release[1]) < 3) continue;
-    patches.add(formatPatchLabel(`${release[1]}.${release[2]}`));
+    const patch = formatPatchLabel(`${release[1]}.${release[2]}`);
+    if (parsePatchKey(patch)) patches.add(patch);
   }
 
   return [...patches].sort((left, right) => comparePatchChronology(right, left));

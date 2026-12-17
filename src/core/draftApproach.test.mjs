@@ -60,6 +60,8 @@ function counterMatrix({ counterId, comfortId, role, counterWins, games }) {
       actions: [
         { side: 'blue', teamId: 'blue-team', type: 'pick', championId: counterId, pickSlot: 1 },
         { side: 'red', teamId: 'red-team', type: 'pick', championId: comfortId, pickSlot: 2 },
+        { side: 'blue', teamId: 'blue-team', type: 'pick', championId: 9001, pickSlot: 3 },
+        { side: 'red', teamId: 'red-team', type: 'pick', championId: 9002, pickSlot: 4 },
       ],
     });
     rolePicks.push(
@@ -85,6 +87,8 @@ function matchupMatrix({ targetGames = 4, baselineGames = 4, ownSide = 'blue' } 
         actions: [
           { side: ownSide, teamId: ownTeamId, type: 'pick', championId: 1, pickSlot: 1 },
           { side: opponentSide, teamId: opponentTeamId, type: 'pick', championId: opponentChampionId, pickSlot: 2 },
+          { side: ownSide, teamId: ownTeamId, type: 'pick', championId: 9001, pickSlot: 3 },
+          { side: opponentSide, teamId: opponentTeamId, type: 'pick', championId: 9002, pickSlot: 4 },
         ],
       });
       rolePicks.push(
@@ -401,7 +405,7 @@ test('labels a global patch staple as patch-power denial only when the opponent 
   });
   const ban = approach.plan.banPriorities.find((entry) => entry.banChampionId === 4);
   assert.equal(ban.banType, 'PATCH_POWER_DENIAL');
-  assert.match(ban.headline, /Ban Champion Four — denies a Patch 26\.2 power pick/);
+  assert.match(ban.headline, /Ban Champion Four — denies a Patch 26\.02 power pick/);
   assert.equal(ban.proofMetrics.length, 3);
 
   const withoutOpponentUse = buildDraftApproach({

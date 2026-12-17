@@ -15,14 +15,36 @@ export interface DraftScoutingAction {
   pickSlot?: number;
 }
 
+export interface DraftScoutingItemParticipant {
+  championId: number;
+  hasItemData: boolean;
+  itemIds: string[];
+  itemNames: string[];
+  source?: 'grid' | 'leaguepedia';
+}
+
 export interface DraftScoutingGame {
   seriesId: string;
   gameId: string;
   gameNumber: number;
+  source?: 'grid' | 'oracles_elixir';
+  team1Id?: string;
+  team2Id?: string;
+  team1Name?: string;
+  team2Name?: string;
   event?: string;
   patch?: string;
   startedAt?: string;
   winnerTeamId?: string;
+  /** Calendar season year of the game (from its start date), when known. */
+  seasonYear?: number;
+  /** Fearless-era flag: seasonYear >= 2025. */
+  isFearlessEra?: boolean;
+  /** True only when actions carry real sequential pick/ban order (not reconstructed). */
+  hasExactPickOrder?: boolean;
+  /** True when this game's source records at least one participant inventory snapshot. */
+  hasItemData?: boolean;
+  itemParticipants?: DraftScoutingItemParticipant[];
   actions: DraftScoutingAction[];
 }
 
@@ -143,10 +165,26 @@ function isDraftScoutingGame(value: unknown): value is DraftScoutingGame {
     || typeof value.gameId !== 'string' || value.gameId.length === 0
     || typeof value.gameNumber !== 'number' || !Number.isSafeInteger(value.gameNumber)
     || value.gameNumber < 1 || value.gameNumber > 5
+    || (value.source !== undefined && value.source !== 'grid' && value.source !== 'oracles_elixir')
+    || (value.team1Id !== undefined && typeof value.team1Id !== 'string')
+    || (value.team2Id !== undefined && typeof value.team2Id !== 'string')
+    || (value.team1Name !== undefined && typeof value.team1Name !== 'string')
+    || (value.team2Name !== undefined && typeof value.team2Name !== 'string')
     || (value.patch !== undefined && typeof value.patch !== 'string')
     || (value.startedAt !== undefined && (typeof value.startedAt !== 'string' || !Number.isFinite(Date.parse(value.startedAt))))
     || (value.winnerTeamId !== undefined && (typeof value.winnerTeamId !== 'string' || value.winnerTeamId.length === 0))
     || (value.event !== undefined && (typeof value.event !== 'string' || value.event.length === 0))
+    || (value.seasonYear !== undefined && (!Number.isSafeInteger(value.seasonYear) || (value.seasonYear as number) < 2000 || (value.seasonYear as number) > 2100))
+    || (value.isFearlessEra !== undefined && typeof value.isFearlessEra !== 'boolean')
+    || (value.hasExactPickOrder !== undefined && typeof value.hasExactPickOrder !== 'boolean')
+    || (value.hasItemData !== undefined && typeof value.hasItemData !== 'boolean')
+    || (value.itemParticipants !== undefined && (!Array.isArray(value.itemParticipants) || !value.itemParticipants.every((participant) =>
+      isRecord(participant)
+      && typeof participant.championId === 'number' && Number.isSafeInteger(participant.championId) && participant.championId > 0
+      && typeof participant.hasItemData === 'boolean'
+      && Array.isArray(participant.itemIds) && participant.itemIds.every((itemId) => typeof itemId === 'string' && itemId.length > 0)
+      && Array.isArray(participant.itemNames) && participant.itemNames.every((itemName) => typeof itemName === 'string' && itemName.trim().length > 0)
+      && (participant.source === undefined || participant.source === 'grid' || participant.source === 'leaguepedia'))))
     || value.actions.length !== 20) return false;
 
   const teamBySide = new Map<TeamSide, string>();

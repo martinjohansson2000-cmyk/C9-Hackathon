@@ -5,7 +5,7 @@ import { buildDraftApproachSampleLadder } from './teamScouting.ts';
 import { normalizeMatchupEdge } from './patchMeta.ts';
 import { buildDraftApproachBoard, classifyChampionContribution } from './draftApproachScouting.ts';
 
-function makeGame(gameId, patch, bluePicks = [1, 2], redPicks = [3, 4], winnerTeamId = 'blue-team') {
+function makeGame(gameId, patch, bluePicks = [1, 2], redPicks = [3, 4], winnerTeamId = 'blue-team', event = 'LCK Spring 2026') {
   const actions = [];
   let sequenceNumber = 1;
   for (const [side, teamId, picks] of [['blue', 'blue-team', bluePicks], ['red', 'red-team', redPicks]]) {
@@ -13,7 +13,7 @@ function makeGame(gameId, patch, bluePicks = [1, 2], redPicks = [3, 4], winnerTe
       actions.push({ sequenceNumber: sequenceNumber++, teamId, side, type: 'pick', championId, pickSlot: index + 1 });
     });
   }
-  return { seriesId: `series-${gameId}`, gameId, gameNumber: 1, patch, event: 'LCK Spring', winnerTeamId, actions };
+  return { seriesId: `series-${gameId}`, gameId, gameNumber: 1, patch, event, winnerTeamId, actions };
 }
 
 function makeIndex(games, patchesByRecency = ['26.24', '26.23']) {
@@ -117,14 +117,73 @@ test('Draft Approach opener uses a bounded projected lift when a frequent same-r
   assert.doesNotMatch(JSON.stringify(board), /NaN|Infinity|undefined/);
 });
 
+test('Draft Approach excludes lower-tier and unknown events from samples, pools, and role evidence', () => {
+  const tierOneGames = [makeGame('tier-one-prior', '26.24', [1, 2], [3, 4])];
+  const lowerTierGames = [
+    makeGame('tier-two-current', '26.25', [4, 1], [2, 3], 'red-team', 'HLL 2026'),
+    makeGame('unknown-current', '26.25', [3, 4], [1, 2], 'blue-team', 'Regional Invitational'),
+    { ...makeGame('missing-event-current', '26.25', [2, 4], [1, 3], 'red-team'), event: undefined },
+  ];
+  const profilesFor = (games) => Object.fromEntries(['blue-team', 'red-team'].map((teamId) => {
+    const championRoleGames = {};
+    const championRoleGamesByGame = {};
+    for (const game of games) {
+      const byChampion = {};
+      game.actions.filter((action) => action.teamId === teamId && action.type === 'pick').forEach((action, index) => {
+        const role = ['Top', 'Mid', 'Bot', 'Support', 'Jungle'][index];
+        byChampion[action.championId] = { [role]: 1 };
+        championRoleGames[action.championId] ??= {};
+        championRoleGames[action.championId][role] = (championRoleGames[action.championId][role] ?? 0) + 1;
+      });
+      championRoleGamesByGame[game.gameId] = byChampion;
+    }
+    return [teamId, { championRoleGames, championRoleGamesByGame }];
+  }));
+  const allGames = [...tierOneGames, ...lowerTierGames];
+  const commonInput = {
+    selectedPatch: '26.25', ourTeamId: 'blue-team', opponentTeamId: 'red-team',
+    ourTeamName: 'Blue Org', opponentTeamName: 'Red Org', coachingSide: 'blue',
+    ourRegion: 'LCK', opponentRegion: 'LEC', championById: champions,
+    patchBalanceFeed: createPatchBalanceFeed({}),
+  };
+  const tierOneOnlyBoard = buildDraftApproachBoard({
+    ...commonInput,
+    index: makeIndex(tierOneGames, ['26.25', '26.24']),
+    teamProfiles: profilesFor(tierOneGames),
+  });
+  const mixedTierBoard = buildDraftApproachBoard({
+    ...commonInput,
+    index: makeIndex(allGames, ['26.25', '26.24']),
+    teamProfiles: profilesFor(allGames),
+  });
+
+  assert.equal(mixedTierBoard.sample.selectedPatchGames, 0, 'lower-tier-only patch is still reported as 0G');
+  assert.equal(mixedTierBoard.sample.baselinePatch, '26.24', 'Tier 2+ patch cannot become the baseline');
+  assert.equal(mixedTierBoard.sample.ourCurrentPatchGames, 0);
+  assert.equal(mixedTierBoard.sample.opponentCurrentPatchGames, 0);
+  assert.deepEqual(mixedTierBoard, tierOneOnlyBoard, 'lower-tier and unknown games and their per-game roles cannot alter Coach recommendations');
+  assert.doesNotMatch(JSON.stringify(mixedTierBoard), /NaN|Infinity|undefined/);
+});
+
 test('Draft Approach opening combines item-system exposure estimates and recorded team-pool synergy', () => {
   const games = Array.from({ length: 20 }, (_, index) => {
     const pairGames = index < 10;
-    return makeGame(
+    const game = makeGame(
       `pool-fit-${index}`, '26.23',
       pairGames ? [1, 2] : [5, 6], [3, 4],
       pairGames ? (index < 8 ? 'blue-team' : 'red-team') : (index < 12 ? 'blue-team' : 'red-team'),
     );
+    game.source = 'grid';
+    game.seasonYear = 2026;
+    game.startedAt = `2026-03-${String(index + 1).padStart(2, '0')}T10:00:00Z`;
+    game.hasItemData = true;
+    game.itemParticipants = game.actions.filter((action) => action.type === 'pick').map((action) => ({
+      championId: action.championId,
+      hasItemData: true,
+      itemIds: [],
+      itemNames: action.championId === 2 ? ['Test Item'] : [],
+    }));
+    return game;
   });
   const rolesByChampion = { 1: 'Top', 2: 'Top', 3: 'Support', 4: 'Mid', 5: 'Jungle', 6: 'Bot' };
   const teamProfiles = Object.fromEntries(['blue-team', 'red-team'].map((teamId) => {
@@ -233,6 +292,43 @@ test('pre-draft briefing uses confirmed lane roles, paired outcomes, and side-sp
   assert.equal(zeroGame.gamePlans.length, 3, 'a zero-game patch still yields conservative, evidence-bounded playbooks');
 });
 
+test('approach board accounts for actual first pick and Fearless-locked champions', () => {
+  const games = Array.from({ length: 3 }, (_, index) => makeGame(`series-g${index}`, '26.24', [1, 2], [3, 4]));
+  const board = buildDraftApproachBoard({
+    index: makeIndex(games), selectedPatch: '26.24', ourTeamId: 'blue-team', opponentTeamId: 'red-team',
+    ourTeamName: 'Blue Org', opponentTeamName: 'Red Org', coachingSide: 'blue', firstPickSide: 'red', lockedChampionIds: [3, 1],
+    ourRegion: 'LCK', opponentRegion: 'LEC', championById: champions, patchBalanceFeed: createPatchBalanceFeed({}),
+    teamProfiles: {
+      'blue-team': {
+        championRoleGames: { 1: { Bot: 3 }, 2: { Top: 3 } },
+        championRoleGamesByGame: Object.fromEntries(games.map((game) => [game.gameId, { 1: { Bot: 1 }, 2: { Top: 1 } }])),
+      },
+      'red-team': {
+        championRoleGames: { 3: { Support: 3 }, 4: { Mid: 3 } },
+        championRoleGamesByGame: Object.fromEntries(games.map((game) => [game.gameId, { 3: { Support: 1 }, 4: { Mid: 1 } }])),
+      },
+    },
+  });
+
+  assert.equal(board.sample.firstPickSide, 'red');
+  assert.deepEqual(board.sample.lockedChampionIds, [1, 3]);
+  assert.equal(board.gamePlans.length, 3);
+  assert.match(board.gamePlans[0].title, /Answer the first pick at B2\/B3/);
+  assert.match(board.gamePlans[0].rationale, /Red Side picks first/);
+  assert.equal(board.opening.slotLabel, 'BLUE B2/B3');
+  assert.ok(board.opening.options.every((option) => option.label.startsWith('B2/B3')));
+  for (const plan of board.gamePlans) {
+    assert.ok(plan.priorityPickChampionIds.every((championId) => championId !== 1), 'locked champion is never a priority pick');
+    assert.ok(plan.phaseOneBanChampionIds.every((championId) => championId !== 3), 'locked champion is never a ban target');
+  }
+  assert.ok(board.phaseOneBans.every((ban) => ban.championId !== 3));
+  assert.ok(board.roleBriefs.every((entry) => !entry.comfortChampionIds.includes(1) && !entry.comfortChampionIds.includes(3)), 'role comfort excludes locked champions');
+  assert.ok(board.ourDuoEvidence.every((entry) => entry.championIds.every((championId) => championId !== 1)));
+  const supportBrief = board.roleBriefs.find((entry) => entry.role === 'Support');
+  assert.equal(supportBrief.lockedComfort?.championId, 3, 'the opponent main support comfort is reported as locked from the earlier draft');
+  assert.doesNotMatch(JSON.stringify(board.gamePlans), /NaN|undefined/);
+});
+
 test('champion contribution classifier returns all composition dimensions', () => {
   assert.deepEqual(classifyChampionContribution(champions.get(1)), {
     teamfightJob: 'DPS/Carry', damageProfile: 'AD', powerCurve: 'Scaling', draftEconomy: 'Counter-Pick / Resource',
@@ -293,7 +389,7 @@ test('Draft Approach projects cumulative historical balance shifts and fades col
   assert.equal(coldStart.sample.patchGapFrom, '26.20');
   assert.equal(coldStart.sample.patchGapTo, '26.24');
   assert.equal(coldStart.sample.calibrationMode, 'DEFAULT ±7pp PRIOR');
-  assert.equal(coldStart.patchBalance.priorInfluenceByChampion[1], 7, 'four patch changes sum to +7pp at the default elasticity');
+  assert.equal(coldStart.patchBalance.priorInfluenceByChampion[1], 4.3203125, 'four patch changes sum with 0.75 recency decay to +4.32pp at the default elasticity');
 
   const eightCurrentGames = Array.from({ length: 8 }, (_, index) => makeGame(`new-${index}`, '26.24'));
   const mature = buildDraftApproachBoard({ ...input, index: makeIndex([...oldGames, ...eightCurrentGames]) });

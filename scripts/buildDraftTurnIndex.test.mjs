@@ -1,11 +1,25 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { draftTurnIndexManifestOutputs, getDraftValidationError, getObjectiveKind, toDraftScoutingGame, toObjectiveObservation } from './buildDraftTurnIndex.mjs';
+import { canonicalPatchId, draftTurnIndexManifestOutputs, getDraftValidationError, getObjectiveKind, toDraftScoutingGame, toObjectiveObservation } from './buildDraftTurnIndex.mjs';
 import { getDraftSequence } from '../src/core/draftCore.ts';
+import { PatchVersionSchema } from '../src/core/ingestionSchemas.ts';
 import { DRAFT_TURN_INDEX_VERSION } from '../src/services/DraftTurnHistory.ts';
 
 test('draft turn index schema version is v5', () => {
   assert.equal(DRAFT_TURN_INDEX_VERSION, 5);
+});
+
+test('patch ingestion canonicalizes supported aliases and rejects nonexistent era labels', () => {
+  assert.equal(canonicalPatchId('14.3'), '14.3');
+  assert.equal(canonicalPatchId('15.1.1'), '25.S1.1');
+  assert.equal(canonicalPatchId('20.1'), '10.1', 'calendar-year labels use the historical Riot patch identity');
+  assert.equal(canonicalPatchId('26.01'), '26.01');
+  assert.equal(canonicalPatchId('12.24'), '');
+  assert.equal(canonicalPatchId('25.S2.1'), '');
+  assert.equal(PatchVersionSchema.safeParse('25.S1.3').success, true);
+  assert.equal(PatchVersionSchema.safeParse('25.S1.4').success, false);
+  assert.equal(PatchVersionSchema.safeParse('12.24').success, false);
+  assert.equal(PatchVersionSchema.safeParse('20.1').success, true);
 });
 
 test('validates turns from first-action selection priority independently of map side', () => {
@@ -63,6 +77,40 @@ test('scouting records preserve validated chronology, side attribution and globa
   assert.equal(record.actions[0].teamId, 'blue-team');
   assert.equal(record.actions[1].side, 'red');
   assert.equal(record.winnerTeamId, 'red-team');
+  assert.equal(record.patch, '26.23', 'indexed scouting games use canonical annual patch identifiers');
+  assert.equal(record.seasonYear, 2026);
+  assert.equal(record.isFearlessEra, true);
+  assert.equal(record.hasExactPickOrder, true, 'builder games carry real sequential Series State order');
+});
+
+test('GRID scouting games index observed participant inventories without inventing missing item data', () => {
+  const game = {
+    seriesId: 'series-items', gameId: 'game-items', gameNumber: 1, patch: '26.23',
+    startedAt: '2026-10-01T10:00:00Z', team1Id: 'blue-team', team1Side: 'blue', team2Id: 'red-team', team2Side: 'red',
+  };
+  const actions = getDraftSequence('blue').map(({ side, type }, index) => ({
+    sequenceNumber: index + 1,
+    type,
+    teamId: side === 'blue' ? game.team1Id : game.team2Id,
+    championId: index + 1,
+  }));
+  const record = toDraftScoutingGame(game, actions, 'LCK', {
+    teams: [{ players: [
+      { character: { id: 'grid-champion-1' }, inventory: { items: [
+        { id: 'item-uuid-1', name: 'Test Item', quantity: 1 },
+        { numericId: 3001, name: 'Boots', quantity: 1 },
+      ] } },
+      { character: { id: 'grid-champion-2' } },
+    ] }],
+  }, new Map([['grid-champion-1', 42], ['grid-champion-2', 43]]));
+
+  assert.equal(record.hasItemData, true);
+  assert.deepEqual(record.itemParticipants, [{
+    championId: 42, hasItemData: true, itemIds: ['item-uuid-1', '3001'], itemNames: ['Test Item', 'Boots'],
+  }]);
+  const unavailable = toDraftScoutingGame(game, actions);
+  assert.equal(unavailable.hasItemData, false);
+  assert.equal(unavailable.itemParticipants, undefined);
 });
 
 test('maps GRID objective kills to explicit macro categories', () => {

@@ -1,5 +1,6 @@
 import { DRAFT_ROLES, enumerateRoleAssignments, normalizeDraftRole } from '../core/draftCore.ts';
-import { normalizeEntityName } from '../core/entityNormalization.ts';
+import { isTestOrPlaceholderPlayerName, normalizeEntityName, normalizePlayerName } from '../core/entityNormalization.ts';
+import { classifyLeagueTier } from '../core/leagueTier.ts';
 
 export interface RosterScoutingRow {
   teamId: string;
@@ -15,8 +16,16 @@ export interface RosterGameMetadata {
   seriesId?: string;
   startedAt?: string;
   gameNumber?: number;
+  event?: string;
   finished: boolean;
   winnerTeamId?: string;
+}
+
+export interface YearlyRosterSnapshot {
+  year: number;
+  players: Array<{ playerId: string; playerName: string; role: string | null }>;
+  games: number;
+  lastPlayedAt: string;
 }
 
 export interface RosterPlayerHistory {
@@ -69,11 +78,17 @@ export interface TeamRosterIntelligence {
   totalIndexedGames: number;
   continuityBadge: string;
   gameContinuity: RosterGameContinuity[];
+  yearlyRosters: YearlyRosterSnapshot[];
 }
 
 export interface RosterIntelligence {
   teams: Record<string, TeamRosterIntelligence>;
   playersById: Record<string, RosterPlayerHistory>;
+}
+
+export interface RosterContinuityArchive {
+  rows: readonly RosterScoutingRow[];
+  games: readonly RosterGameMetadata[];
 }
 
 interface CleanRosterRow extends RosterScoutingRow {
@@ -111,7 +126,9 @@ function cleanRows(rows: readonly RosterScoutingRow[], gamesById: Map<string, Ro
   const idsByNormalizedName = new Map<string, Set<string>>();
   for (const row of rows) {
     const rawId = typeof row.playerId === 'string' ? row.playerId.trim() : '';
-    const normalizedName = typeof row.playerName === 'string' ? normalizeEntityName(row.playerName) : '';
+    const playerName = normalizePlayerName(row.playerName);
+    if (isTestOrPlaceholderPlayerName(playerName)) continue;
+    const normalizedName = playerName ? normalizeEntityName(playerName) : '';
     if (!rawId || !normalizedName) continue;
     const ids = idsByNormalizedName.get(normalizedName) ?? new Set<string>();
     ids.add(rawId);
@@ -123,7 +140,8 @@ function cleanRows(rows: readonly RosterScoutingRow[], gamesById: Map<string, Ro
     if (typeof row.teamId !== 'string' || row.teamId.length === 0
       || typeof row.gameId !== 'string' || row.gameId.length === 0) continue;
     const rawId = typeof row.playerId === 'string' ? row.playerId.trim() : '';
-    const trimmedName = typeof row.playerName === 'string' ? row.playerName.trim() : '';
+    const trimmedName = normalizePlayerName(row.playerName);
+    if (isTestOrPlaceholderPlayerName(trimmedName)) continue;
     const normalizedName = trimmedName ? normalizeEntityName(trimmedName) : '';
     let resolvedPlayerId = rawId;
     if (!resolvedPlayerId && normalizedName) {
@@ -152,6 +170,24 @@ function cleanRows(rows: readonly RosterScoutingRow[], gamesById: Map<string, Ro
   }
   return [...unique.values()].sort((left, right) => compareGames(left.game, right.game)
     || left.teamId.localeCompare(right.teamId) || left.playerId.localeCompare(right.playerId));
+}
+
+export function prioritizeActiveRoster<T extends { playerId: string; playerName: string; role: string | null }>(
+  players: readonly T[],
+  maxPlayers = 5,
+): T[] {
+  const roleIndex = (role: string | null) => {
+    const normalized = normalizeDraftRole(role ?? '');
+    return normalized ? DRAFT_ROLES.indexOf(normalized) : DRAFT_ROLES.length;
+  };
+  return players
+    .filter(({ playerName }) => !isTestOrPlaceholderPlayerName(playerName))
+    .map((player) => ({ ...player, playerName: normalizePlayerName(player.playerName) }))
+    .filter(({ playerName }) => playerName.length > 0)
+    .sort((left, right) => roleIndex(left.role) - roleIndex(right.role)
+      || left.playerName.localeCompare(right.playerName)
+      || left.playerId.localeCompare(right.playerId))
+    .slice(0, Math.max(0, Math.floor(maxPlayers)));
 }
 
 function resolveActiveRoles(
@@ -310,17 +346,100 @@ function makeContinuityBadge(activeRoster: ActiveRosterPlayer[], currentLineupGa
   return `5/5 Active Starters · ${currentLineupGames}G`;
 }
 
+function rosterCalendarYear(game: RosterGameMetadata): number | undefined {
+  const timestamp = Date.parse(game.startedAt || '');
+  return Number.isFinite(timestamp) ? new Date(timestamp).getUTCFullYear() : undefined;
+}
+
+function buildYearlyRosters(
+  teamGames: Array<{ gameId: string; game: RosterGameMetadata; rows: CleanRosterRow[] }>,
+  teamRows: CleanRosterRow[],
+  playerLanes?: ReadonlyMap<string, string>,
+  archiveTeamGames: Array<{ gameId: string; game: RosterGameMetadata; rows: CleanRosterRow[] }> = [],
+): YearlyRosterSnapshot[] {
+  const candidatesByYear = new Map<number, Map<string, YearlyRosterSnapshot>>();
+  const gameRowsById = new Map(teamGames.map((entry) => [entry.gameId, entry]));
+  for (const entry of archiveTeamGames) {
+    if (!gameRowsById.has(entry.gameId)) gameRowsById.set(entry.gameId, entry);
+  }
+  for (const { game, rows } of gameRowsById.values()) {
+    const year = rosterCalendarYear(game);
+    if (year === undefined || year < 2014 || year > 2026 || classifyLeagueTier(game.event) !== 'tier1') continue;
+    const uniqueRows = [...new Map(rows.map((row) => [row.playerId, row])).values()];
+    if (uniqueRows.length !== 5) continue;
+    const roles = resolveActiveRoles(uniqueRows, teamRows, playerLanes);
+    const players = uniqueRows.map((row) => ({
+      playerId: row.playerId,
+      playerName: row.playerName,
+      role: roles.get(row.playerId) ?? null,
+    })).sort((left, right) => {
+      const leftRole = left.role ? DRAFT_ROLES.indexOf(left.role as typeof DRAFT_ROLES[number]) : DRAFT_ROLES.length;
+      const rightRole = right.role ? DRAFT_ROLES.indexOf(right.role as typeof DRAFT_ROLES[number]) : DRAFT_ROLES.length;
+      return leftRole - rightRole || left.playerId.localeCompare(right.playerId);
+    });
+    const signature = players.map(({ playerId }) => playerId).sort().join('\u0000');
+    const yearCandidates = candidatesByYear.get(year) ?? new Map<string, YearlyRosterSnapshot>();
+    const existing = yearCandidates.get(signature);
+    const existingTime = Date.parse(existing?.lastPlayedAt || '');
+    const gameTime = Date.parse(game.startedAt || '');
+    const lastPlayedAt = !existing || (Number.isFinite(gameTime) && (!Number.isFinite(existingTime) || gameTime > existingTime))
+      ? game.startedAt ?? ''
+      : existing.lastPlayedAt;
+    yearCandidates.set(signature, {
+      year,
+      players,
+      games: (existing?.games ?? 0) + 1,
+      lastPlayedAt,
+    });
+    candidatesByYear.set(year, yearCandidates);
+  }
+  return [...candidatesByYear.entries()].map(([year, candidates]) => {
+    const ranked = [...candidates.values()].sort((left, right) =>
+      right.games - left.games
+      || Date.parse(right.lastPlayedAt || '') - Date.parse(left.lastPlayedAt || '')
+      || left.players.map(({ playerId }) => playerId).join('|').localeCompare(right.players.map(({ playerId }) => playerId).join('|')));
+    return ranked[0];
+  }).filter((snapshot): snapshot is YearlyRosterSnapshot => Boolean(snapshot))
+    .sort((left, right) => right.year - left.year);
+}
+
+export function getYearlyRosterContinuity(
+  yearlyRosters: readonly YearlyRosterSnapshot[] | undefined,
+  selectedYear: number,
+): { latestYear?: number; matchedPlayers: number | null } {
+  const snapshots = [...(yearlyRosters ?? [])].sort((left, right) => right.year - left.year);
+  const current = snapshots[0];
+  const selected = snapshots.find((snapshot) => snapshot.year === selectedYear);
+  if (!current || !selected || current.players.length !== 5 || selected.players.length !== 5) {
+    return { ...(current ? { latestYear: current.year } : {}), matchedPlayers: null };
+  }
+  const currentIds = new Set(current.players.map(({ playerId }) => playerId));
+  const currentNames = new Set(current.players
+    .map(({ playerName }) => normalizeEntityName(playerName))
+    .filter(Boolean));
+  return {
+    latestYear: current.year,
+    matchedPlayers: selected.players.filter(({ playerId, playerName }) => currentIds.has(playerId)
+      || (normalizeEntityName(playerName) !== '' && currentNames.has(normalizeEntityName(playerName)))).length,
+  };
+}
+
 export function buildRosterIntelligence(
   rows: readonly RosterScoutingRow[],
   games: readonly RosterGameMetadata[],
   gameWeights: ReadonlyMap<string, number> = new Map(),
   playerLanes?: ReadonlyMap<string, string>,
+  continuityArchive?: RosterContinuityArchive,
 ): RosterIntelligence {
   const gamesById = new Map(games.map((game) => [game.gameId, game]));
   const cleanedRows = cleanRows(rows, gamesById);
+  const archiveGamesById = new Map([...games, ...(continuityArchive?.games ?? [])].map((game) => [game.gameId, game]));
+  const archiveCleanRows = cleanRows(continuityArchive?.rows ?? [], archiveGamesById);
   const playersById = buildPlayerHistories(cleanedRows, gameWeights);
   const rowsByTeam = new Map<string, CleanRosterRow[]>();
   const rowsByTeamGame = new Map<string, Map<string, CleanRosterRow[]>>();
+  const archiveRowsByTeam = new Map<string, CleanRosterRow[]>();
+  const archiveRowsByTeamGame = new Map<string, Map<string, CleanRosterRow[]>>();
   for (const row of cleanedRows) {
     const teamRows = rowsByTeam.get(row.teamId) ?? [];
     teamRows.push(row);
@@ -331,10 +450,25 @@ export function buildRosterIntelligence(
     gamesForTeam.set(row.gameId, gameRows);
     rowsByTeamGame.set(row.teamId, gamesForTeam);
   }
+  for (const row of archiveCleanRows) {
+    const teamRows = archiveRowsByTeam.get(row.teamId) ?? [];
+    teamRows.push(row);
+    archiveRowsByTeam.set(row.teamId, teamRows);
+    const gamesForTeam = archiveRowsByTeamGame.get(row.teamId) ?? new Map<string, CleanRosterRow[]>();
+    const gameRows = gamesForTeam.get(row.gameId) ?? [];
+    gameRows.push(row);
+    gamesForTeam.set(row.gameId, gameRows);
+    archiveRowsByTeamGame.set(row.teamId, gamesForTeam);
+  }
 
   const teams: Record<string, TeamRosterIntelligence> = {};
-  for (const [teamId, teamRows] of rowsByTeam) {
+  const teamIds = new Set([...rowsByTeam.keys(), ...archiveRowsByTeam.keys()]);
+  for (const teamId of teamIds) {
+    const teamRows = rowsByTeam.get(teamId) ?? [];
     const teamGames = [...(rowsByTeamGame.get(teamId)?.entries() ?? [])]
+      .map(([gameId, gameRows]) => ({ gameId, game: gameRows[0].game, rows: gameRows }))
+      .sort((left, right) => compareGames(left.game, right.game));
+    const archiveTeamGames = [...(archiveRowsByTeamGame.get(teamId)?.entries() ?? [])]
       .map(([gameId, gameRows]) => ({ gameId, game: gameRows[0].game, rows: gameRows }))
       .sort((left, right) => compareGames(left.game, right.game));
     const latestGame = [...teamGames].reverse().find(({ game }) => game.finished);
@@ -397,6 +531,7 @@ export function buildRosterIntelligence(
       totalIndexedGames: teamGames.length,
       continuityBadge: makeContinuityBadge(activeRoster, currentLineupGames, teamGames.length),
       gameContinuity,
+      yearlyRosters: buildYearlyRosters(teamGames, [...teamRows, ...(archiveRowsByTeam.get(teamId) ?? [])], playerLanes, archiveTeamGames),
     };
   }
   return { teams, playersById };

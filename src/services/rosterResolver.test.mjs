@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildRosterIntelligence } from './rosterResolver.ts';
+import { buildRosterIntelligence, getYearlyRosterContinuity, prioritizeActiveRoster } from './rosterResolver.ts';
 
 const game = (gameId, seriesId, startedAt, gameNumber = 1, winnerTeamId = 'team-a') => ({
   gameId,
   seriesId,
   startedAt,
   gameNumber,
+  event: 'LCK',
   finished: true,
   winnerTeamId,
 });
@@ -46,6 +47,56 @@ test('active five comes from the latest completed game and is returned in lane o
   assert.equal(team.activeStarterCount, 5);
   assert.deepEqual(team.activeRoster.map(({ role }) => role), ['Top', 'Jungle', 'Mid', 'Bot', 'Support']);
   assert.deepEqual(team.activeRoster.map(({ playerId }) => playerId), ['new-top', 'jungle', 'mid', 'bot', 'support']);
+});
+
+test('yearly roster continuity uses the most frequent Tier 1 five and compares it with the latest archive year', () => {
+  const games = [
+    game('legacy-one', 'series-legacy-one', '2024-01-01T00:00:00Z'),
+    game('legacy-two', 'series-legacy-two', '2024-02-01T00:00:00Z'),
+    game('current-one', 'series-current-one', '2026-01-01T00:00:00Z'),
+    { ...game('lower-tier', 'series-lower', '2026-02-01T00:00:00Z'), event: 'HLL 2026' },
+  ];
+  const rows = [
+    ...five('team-a', 'legacy-one', 'old-top'),
+    ...five('team-a', 'legacy-two', 'old-top', 1),
+    ...five('team-a', 'current-one', 'new-top', 2),
+    ...five('team-a', 'lower-tier', 'other-top', 3),
+  ];
+  const team = buildRosterIntelligence(rows, games).teams['team-a'];
+
+  assert.deepEqual(team.yearlyRosters.map(({ year, games: count }) => [year, count]), [[2026, 1], [2024, 2]]);
+  assert.deepEqual(team.yearlyRosters[1].players.map(({ role }) => role), ['Top', 'Jungle', 'Mid', 'Bot', 'Support']);
+  assert.deepEqual(getYearlyRosterContinuity(team.yearlyRosters, 2024), { latestYear: 2026, matchedPlayers: 4 });
+  assert.deepEqual(getYearlyRosterContinuity(team.yearlyRosters, 2026), { latestYear: 2026, matchedPlayers: 5 });
+  assert.deepEqual(getYearlyRosterContinuity(team.yearlyRosters, 2014), { latestYear: 2026, matchedPlayers: null });
+  const archiveIdAlias = team.yearlyRosters.map((snapshot) => snapshot.year === 2024
+    ? { ...snapshot, players: snapshot.players.map((player) => player.playerId === 'old-top'
+      ? { ...player, playerId: 'oe-player-id', playerName: 'new-top' }
+      : player) }
+    : snapshot);
+  assert.deepEqual(getYearlyRosterContinuity(archiveIdAlias, 2024), { latestYear: 2026, matchedPlayers: 5 }, 'normalized player names bridge source-specific IDs');
+});
+
+test('archive roster rows add year continuity without entering Coach player histories or active roster', () => {
+  const currentGame = game('current-grid', 'series-current', '2026-01-01T00:00:00Z');
+  const archiveGame = game('archive-oe', 'series-archive', '2014-01-01T00:00:00Z');
+  const lowerTierGame = { ...game('archive-hll', 'series-hll', '2025-01-01T00:00:00Z'), event: 'HLL 2025' };
+  const currentRows = five('team-a', 'current-grid', 'new-top');
+  const archiveRows = [
+    ...five('team-a', 'archive-oe', 'old-top'),
+    ...five('team-a', 'archive-hll', 'hll-top', 2),
+  ];
+  const intelligence = buildRosterIntelligence(currentRows, [currentGame], new Map(), undefined, {
+    rows: archiveRows,
+    games: [archiveGame, lowerTierGame],
+  });
+  const team = intelligence.teams['team-a'];
+
+  assert.deepEqual(team.yearlyRosters.map(({ year }) => year), [2026, 2014]);
+  assert.equal(getYearlyRosterContinuity(team.yearlyRosters, 2014).matchedPlayers, 4);
+  assert.equal(team.activeRoster[0].playerId, 'new-top');
+  assert.equal(intelligence.playersById['old-top'], undefined, 'historical archive rows are not fed into player scouting histories');
+  assert.equal(team.totalIndexedGames, 1, 'archive rows do not inflate Coach roster/game samples');
 });
 
 test('active roles fall back to verified player lanes when roster rows carry no role', () => {
@@ -187,4 +238,44 @@ test('uses normalized nickname fallback only when player.id is absent while keep
   assert.deepEqual(result.playersById['grid-p1'].championPicks, { 10: 1, 11: 1 });
   assert.equal(result.playersById['name:oner'].gamesPlayed, 1);
   assert.deepEqual(result.playersById['name:oner'].championPicks, { 20: 1 });
+});
+
+test('placeholder accounts are removed across teams and padded player names share clean history', () => {
+  const games = [
+    game('team-a-game', 'series-a', '2026-01-01T00:00:00Z'),
+    game('team-b-game', 'series-b', '2026-01-02T00:00:00Z'),
+  ];
+  const rows = [
+    row('team-a', 'team-a-game', 'real-player', 10, 'Mid', ' Player '),
+    row('team-a', 'team-a-game', 'test-one', 11, 'Top', 'LECTest1'),
+    row('team-a', 'team-a-game', 'test-two', 12, 'Jungle', 'LPLTest'),
+    row('team-b', 'team-b-game', 'real-player', 13, 'Mid', 'Player'),
+    row('team-b', 'team-b-game', 'observer', 14, 'Top', 'Observer'),
+    row('team-b', 'team-b-game', 'ref', 15, 'Jungle', 'Ref'),
+  ];
+
+  const result = buildRosterIntelligence(rows, games);
+
+  assert.deepEqual(Object.keys(result.playersById), ['real-player']);
+  assert.equal(result.playersById['real-player'].playerName, 'Player');
+  assert.equal(result.playersById['real-player'].gamesPlayed, 2);
+  assert.deepEqual(result.teams['team-a'].activeRoster.map(({ playerId }) => playerId), ['real-player']);
+  assert.deepEqual(result.teams['team-b'].activeRoster.map(({ playerId }) => playerId), ['real-player']);
+});
+
+test('scouting roster selection keeps five assigned starters ahead of unassigned rows', () => {
+  const players = [
+    { playerId: 'unassigned', playerName: 'A Reserve', role: null },
+    { playerId: 'support', playerName: 'Support', role: 'Support' },
+    { playerId: 'bot', playerName: 'Bot', role: 'Bot' },
+    { playerId: 'mid', playerName: 'Mid', role: 'Mid' },
+    { playerId: 'jungle', playerName: 'Jungle', role: 'Jungle' },
+    { playerId: 'top', playerName: 'Top', role: 'Top' },
+    { playerId: 'placeholder', playerName: 'Placeholder', role: 'Top' },
+  ];
+
+  assert.deepEqual(
+    prioritizeActiveRoster(players).map(({ playerId }) => playerId),
+    ['top', 'jungle', 'mid', 'bot', 'support'],
+  );
 });

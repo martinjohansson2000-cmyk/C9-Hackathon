@@ -49,6 +49,7 @@ export interface GridSeries {
   scheduledStart: string;
   teams: string;
   file: string;
+  tier?: 'tier1' | 'tier2_plus';
 }
 
 export interface GridGame {
@@ -82,6 +83,8 @@ export interface GridDraft {
 
 export interface GridDraftRosterPick {
   championId: number;
+  /** Recorded champion name when the champion has no catalog entry (negative fallback id). */
+  championName?: string;
   playerId: string;
   playerName: string;
   role: string;
@@ -94,4 +97,60 @@ export interface GridDraftRosterPick {
 export interface GridDraftLineup {
   blue: GridDraftRosterPick[];
   red: GridDraftRosterPick[];
+}
+
+export interface RecordedGameItemBuild {
+  itemNames: string[];
+  source: 'grid-inventory' | 'leaguepedia-cargo';
+}
+
+/** Per-player stats for an imported Oracle's Elixir game (null = not recorded). */
+export interface OraclesPlayerGameStats {
+  playerId: string;
+  side: 'blue' | 'red';
+  role: string | null;
+  kills: number | null;
+  deaths: number | null;
+  assists: number | null;
+  gold: number | null;
+  cs: number | null;
+  damage: number | null;
+  vision: number | null;
+  goldDiff10: number | null;
+  goldDiff15: number | null;
+  wardsPlaced: number | null;
+  wardsKilled: number | null;
+  controlWardsBought: number | null;
+}
+
+export interface OraclesTeamGameStats {
+  kills: number | null;
+  deaths: number | null;
+  opponentDragons: number | null;
+  elementalDrakes: number | null;
+  elders: number | null;
+  turretPlates: number | null;
+  opponentGrubs: number | null;
+  opponentHeralds: number | null;
+  opponentBarons: number | null;
+  opponentTowers: number | null;
+  opponentInhibitors: number | null;
+}
+
+/** Per-game stats for an imported Oracle's Elixir game (null = not recorded). */
+export interface OraclesGameStats {
+  durationSec: number | null;
+  /** Blue-side aggregate of the five player-vs-opponent gold differences. */
+  goldDiff10: number | null;
+  goldDiff15: number | null;
+  teamGoldDiff10BySide: { blue: number | null; red: number | null };
+  teamGoldDiff15BySide: { blue: number | null; red: number | null };
+  firstBloodSide: 'blue' | 'red' | null;
+  firstDragonSide: 'blue' | 'red' | null;
+  firstTowerSide: 'blue' | 'red' | null;
+  firstBaronSide: 'blue' | 'red' | null;
+  firstHeraldSide: 'blue' | 'red' | null;
+  objectives: Array<{ key: string; label: string; blue: number | null; red: number | null }>;
+  teams: { blue: OraclesTeamGameStats; red: OraclesTeamGameStats };
+  players: OraclesPlayerGameStats[];
 }

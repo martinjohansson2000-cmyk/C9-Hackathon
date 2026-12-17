@@ -1,8 +1,11 @@
 import { z } from 'zod';
+import { parsePatchKey } from './patchMeta.ts';
 
-export const PATCH_VERSION_PATTERN = /^[1-9]\d?\.\d{1,2}(?:\.\d{1,5}){0,2}$/;
+export const PATCH_VERSION_PATTERN = /^v?(?:0\.\d+\.\d+\.\d+|1\.0\.0\.\d+[a-z]?|25\.S1\.[1-3]|\d{1,2}\.\d{1,2}[a-z]?(?:\.\d{1,5}){0,2})$/i;
 
-export const PatchVersionSchema = z.string().trim().regex(PATCH_VERSION_PATTERN, 'Expected a numeric patch version such as 16.2 or 16.2.1');
+export const PatchVersionSchema = z.string().trim()
+  .regex(PATCH_VERSION_PATTERN, 'Expected a supported Riot patch identifier')
+  .refine((patch) => parsePatchKey(patch) !== null, 'Patch identifier is not valid for its numbering era');
 
 const CanonicalDraftRoleSchema = z.enum(['Top', 'Jungle', 'Mid', 'Bot', 'Support']);
 export const DraftRoleSchema = z.string().trim().transform((role) => {

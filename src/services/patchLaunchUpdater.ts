@@ -1,4 +1,4 @@
-import { comparePatchChronology, formatPatchLabel, parsePatchKey } from '../core/patchMeta.ts';
+import { comparePatchChronology, CURRENT_LIVE_PATCH, formatPatchLabel, parsePatchKey } from '../core/patchMeta.ts';
 import { parseRiotPatchVersions, RIOT_PATCH_VERSIONS_URL } from '../core/riotPatchCatalog.ts';
 
 export const PATCH_LAUNCH_CACHE_KEY = 'rift-draft.patch-catalog.v1';
@@ -114,7 +114,7 @@ export async function checkPatchLaunch(
     const rawLatest = Array.isArray(payload) ? payload.find((version) => typeof version === 'string' && parseRiotPatchVersions([version]).includes(patches[0])) : undefined;
     const ddragonVersion = validDdragonVersion(rawLatest) ? rawLatest : undefined;
     const previousPatch = cached?.latestPatch;
-    const comparisonPatch = previousPatch ?? '26.24';
+    const comparisonPatch = previousPatch ?? CURRENT_LIVE_PATCH;
     const isNewPatch = comparePatchChronology(patches[0], comparisonPatch) > 0;
     const nextCache: PatchLaunchCache = {
       latestPatch: patches[0],

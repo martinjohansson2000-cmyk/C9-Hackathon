@@ -18,6 +18,8 @@
     "lab:review-audit": "node scripts/draftHeuristicCalibration.mjs --review-games 50 --review-only --review-artifact-dir .draft-lab/recommendation_review_audit && node scripts/auditDraftRecommendationBaseline.mjs --sample-size 5",
     "lab:review-bundle": "node scripts/draftHeuristicCalibration.mjs --review-games 50 --review-only",
     "data:event-catalog": "node scripts/eventCatalog.mjs",
+    "audit:patch-database": "node scripts/auditPatchDatabase.mjs",
+    "import:leaguepedia-items": "node scripts/importLeaguepediaItems.mjs",
     "data:snapshots": "node scripts/buildSnapshots.mjs",
     "data:replay-bundles": "node scripts/buildReplayBundles.mjs",
     "data:champion-profiles": "node scripts/buildChampionOutcomeProfiles.mjs",
@@ -25,7 +27,8 @@
     "data:role-resolution": "node scripts/buildRoleResolution.mjs",
     "data:composition-profiles": "node scripts/buildCompositionOutcomeProfiles.mjs",
     "data:win-condition-discovery": "node scripts/discoverWinConditions.mjs",
-    "data:execution-analytics": "node scripts/buildExecutionAnalytics.mjs"
+    "data:execution-analytics": "node scripts/buildExecutionAnalytics.mjs",
+    "data:backtest-patch-meta": "node scripts/backtest-patch-meta.ts"
   },
   "dependencies": {
     "@duckdb/node-api": "^2.0.1-r.1",

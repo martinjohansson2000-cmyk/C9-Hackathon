@@ -60,11 +60,12 @@ function parseDate(value, name) {
   return date;
 }
 
+/** Earliest season GRID Central Data can plausibly hold (LoL esports began 2015 internationally). */
+export const GRID_DISCOVERY_EARLIEST = '2015-01-01T00:00:00.000Z';
+
 export function getDefaultGridDateWindow(now = new Date()) {
   const to = new Date(now);
-  const from = new Date(to);
-  from.setUTCFullYear(from.getUTCFullYear() - 2);
-  return { from: from.toISOString(), to: to.toISOString() };
+  return { from: GRID_DISCOVERY_EARLIEST, to: to.toISOString() };
 }
 
 export function isAllowedGridTournament(name) {
@@ -207,8 +208,8 @@ export async function discoverGridLoLSeries({
   const fromDate = parseDate(from ?? fallbackWindow.from, 'from');
   const toDate = parseDate(to ?? fallbackWindow.to, 'to');
   if (fromDate > toDate) throw new RangeError('from must be earlier than or equal to to');
-  if (fromDate < new Date(fallbackWindow.from) || toDate > new Date(fallbackWindow.to)) {
-    throw new RangeError('Central Data discovery is restricted to the eligible past-two-year window');
+  if (fromDate < new Date(GRID_DISCOVERY_EARLIEST) || toDate > new Date(now.getTime() + 86_400_000)) {
+    throw new RangeError('Central Data discovery window must start on or after 2015-01-01 and end by tomorrow');
   }
   const range = { from: fromDate.toISOString(), to: toDate.toISOString() };
   const options = { apiKey, apiTier, fetchImpl, timeoutMs, cacheRoot, forceRefresh, maxRetries, baseDelayMs, sleepImpl, randomImpl, pacer };

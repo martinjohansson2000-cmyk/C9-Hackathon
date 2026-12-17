@@ -2,10 +2,36 @@ import type { TeamSide } from '../types/Draft.ts';
 import type { DraftScoutingGame, DraftTurnHistoryIndex } from '../services/DraftTurnHistory.ts';
 import { comparePatchChronology, formatPatchLabel, normalizePatchKey, type PatchRolePick } from './patchMeta.ts';
 import { DRAFT_ROLES, normalizeDraftRole } from './draftCore.ts';
+import { tierOneScoutingGames } from './leagueTier.ts';
+import { normalizeEntityName } from './entityNormalization.ts';
 
 export type ScoutingSideFilter = 'all' | TeamSide;
 export type ScoutingWindow = 'latest-patch' | 'recent-10' | 'all-patches' | `year-${number}`;
 export type ScoutingSupportLevel = 'strong' | 'moderate' | 'limited';
+
+/** Remap archived franchise/team IDs through confirmed current-team names and aliases. */
+export function normalizeScoutingTeamAliases(
+  index: DraftTurnHistoryIndex | undefined,
+  teamId: string | undefined,
+  teamNames: readonly string[],
+): DraftTurnHistoryIndex | undefined {
+  if (!index || !teamId || teamNames.length === 0) return index;
+  const aliases = new Set(teamNames.map(normalizeEntityName).filter(Boolean));
+  if (aliases.size === 0) return index;
+  let changed = false;
+  const scoutingGames = (index.scoutingGames ?? []).map((game) => {
+    const sourceTeamIds = new Set<string>();
+    if (game.team1Name && aliases.has(normalizeEntityName(game.team1Name)) && game.team1Id) sourceTeamIds.add(game.team1Id);
+    if (game.team2Name && aliases.has(normalizeEntityName(game.team2Name)) && game.team2Id) sourceTeamIds.add(game.team2Id);
+    if (sourceTeamIds.size === 0 || !game.actions.some((action) => sourceTeamIds.has(action.teamId))) return game;
+    changed = true;
+    return {
+      ...game,
+      actions: game.actions.map((action) => sourceTeamIds.has(action.teamId) ? { ...action, teamId } : action),
+    };
+  });
+  return changed ? { ...index, scoutingGames } : index;
+}
 
 export interface ScoutingChampionRate {
   championId: number;
@@ -122,7 +148,7 @@ export function buildTeamPoolSynergyIndex(
     const game = 'game' in entry ? entry.game : entry;
     const weight = 'game' in entry && Number.isFinite(entry.weight) ? Math.max(0, entry.weight) : 1;
     return [game.gameId, { game, weight }];
-  })).values()];
+  })).values()].filter(({ game }) => tierOneScoutingGames([game]).length > 0);
   const pairs = new Map<string, { championIds: [number, number]; games: number; wins: number }>();
   let teamWins = 0;
   let teamOutcomes = 0;
@@ -202,7 +228,7 @@ export function buildDraftApproachSampleLadder(
   activeSide: TeamSide,
   teamSide: TeamSide,
 ): DraftApproachSampleLadder {
-  const games = index?.scoutingGames ?? [];
+  const games = tierOneScoutingGames(index?.scoutingGames);
   const normalizedSelectedPatch = normalizePatchKey(selectedPatch);
   const selectedPatchGames = games.filter((game) => normalizePatchKey(game.patch) === normalizedSelectedPatch).length;
   const teamGames = games.filter((game) => teamId
@@ -218,8 +244,9 @@ export function buildDraftApproachSampleLadder(
     return { selectedPatch: normalizedSelectedPatch, selectedPatchGames, currentTeamGames, previousTeamGames: [] };
   }
 
+  const availablePatches = new Set(teamGames.flatMap((game) => game.patch ? [normalizePatchKey(game.patch)] : []));
   const patchKeys = [...new Set([
-    ...(index?.patchesByRecency ?? []).map(normalizePatchKey),
+    ...(index?.patchesByRecency ?? []).map(normalizePatchKey).filter((patch) => availablePatches.has(patch)),
     ...teamGames.map((game) => normalizePatchKey(game.patch)),
   ].filter(Boolean))];
   const previousPatch = patchKeys
@@ -324,7 +351,10 @@ function parseWindowYear(window: ScoutingWindow): number | undefined {
 
 function gameUtcYear(game: DraftScoutingGame): number | undefined {
   const time = Date.parse(game.startedAt || '');
-  return Number.isFinite(time) ? new Date(time).getUTCFullYear() : undefined;
+  if (Number.isFinite(time)) return new Date(time).getUTCFullYear();
+  return typeof game.seasonYear === 'number' && Number.isFinite(game.seasonYear)
+    ? Math.trunc(game.seasonYear)
+    : undefined;
 }
 
 /** Calendar years with at least one dated draft for the team (or overall), newest first. */
@@ -332,12 +362,12 @@ export function listScoutingWindowYears(
   index: DraftTurnHistoryIndex | undefined,
   teamId?: string,
 ): number[] {
-  const pool = (index?.scoutingGames ?? []).filter((game) =>
+  const pool = tierOneScoutingGames(index?.scoutingGames).filter((game) =>
     !teamId || game.actions.some((action) => action.teamId === teamId));
   const years = new Set<number>();
   for (const game of pool) {
     const year = gameUtcYear(game);
-    if (year !== undefined) years.add(year);
+    if (year !== undefined && year >= 2014 && year <= 2026) years.add(year);
   }
   return [...years].sort((left, right) => right - left);
 }
@@ -349,12 +379,13 @@ export function listScoutingEvents(
   year: number,
 ): string[] {
   const latestByEvent = new Map<string, number>();
-  for (const game of index?.scoutingGames ?? []) {
+  for (const game of tierOneScoutingGames(index?.scoutingGames)) {
     if (teamId && !game.actions.some((action) => action.teamId === teamId)) continue;
     if (!game.event) continue;
     const time = Date.parse(game.startedAt || '');
-    if (!Number.isFinite(time) || new Date(time).getUTCFullYear() !== year) continue;
-    latestByEvent.set(game.event, Math.max(latestByEvent.get(game.event) ?? Number.NEGATIVE_INFINITY, time));
+    if (gameUtcYear(game) !== year) continue;
+    const recency = Number.isFinite(time) ? time : 0;
+    latestByEvent.set(game.event, Math.max(latestByEvent.get(game.event) ?? Number.NEGATIVE_INFINITY, recency));
   }
   return [...latestByEvent.entries()]
     .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
@@ -372,7 +403,7 @@ export function listScoutingPatches(
   teamId?: string,
 ): string[] {
   if (!index) return [];
-  const pool = (index.scoutingGames ?? []).filter((game) =>
+  const pool = tierOneScoutingGames(index.scoutingGames).filter((game) =>
     game.patch && (!teamId || game.actions.some((action) => action.teamId === teamId)));
   return orderPatchesByRecency(index, pool.map((game) => game.patch as string));
 }
@@ -409,6 +440,21 @@ function selectScoutingWindow(
     : { games: [], label: 'Latest patch unavailable' };
 }
 
+/**
+ * Whether a game may inform Fearless-era, turn-by-turn slot inference
+ * (B1, R1/R2, B4/B5): 2025+ confirmed games with real sequential order.
+ * Synthetic-order imports and pre-2025 games still count for presence.
+ * Games with no era/order metadata keep legacy behavior (eligible).
+ */
+export function isExactPickOrderGame(game: DraftScoutingGame): boolean {
+  if (game.hasExactPickOrder === false) return false;
+  if (typeof game.isFearlessEra === 'boolean') return game.isFearlessEra;
+  const year = typeof game.seasonYear === 'number' && Number.isFinite(game.seasonYear)
+    ? game.seasonYear
+    : Number(String(game.startedAt ?? '').slice(0, 4)) || undefined;
+  return year === undefined || year >= 2025;
+}
+
 function getTeamActions(game: DraftScoutingGame, teamId: string, side: ScoutingSideFilter) {
   return game.actions.filter((action) => action.teamId === teamId && (side === 'all' || action.side === side));
 }
@@ -438,8 +484,10 @@ function rankRates(
 }
 
 function pickTiming(games: DraftScoutingGame[], teamId: string, side: ScoutingSideFilter, minPickSample: number) {
+  // Slot inference only from Fearless-era games with real sequential order.
+  const exactGames = games.filter(isExactPickOrderGame);
   const positions = new Map<number, { slots: number[]; latestPatch?: string; latestAt: number }>();
-  for (const game of games) {
+  for (const game of exactGames) {
     // Team-relative slot: the team's own 1st-5th pick order in this game,
     // derived from chronological pick sequence (not the global 1-10 slot).
     const teamPicks = getTeamActions(game, teamId, side)
@@ -461,7 +509,7 @@ function pickTiming(games: DraftScoutingGame[], teamId: string, side: ScoutingSi
     .map(([championId, { slots, latestPatch }]) => ({
       championId,
       count: slots.length,
-      rate: games.length > 0 ? slots.length / games.length * 100 : 0,
+      rate: exactGames.length > 0 ? slots.length / exactGames.length * 100 : 0,
       averagePickSlot: slots.reduce((total, slot) => total + slot, 0) / slots.length,
       ...(latestPatch ? { patch: latestPatch } : {}),
     }));
@@ -695,7 +743,14 @@ export function buildTeamScoutingBrief(
 
   const specificEvent = options.event && options.event !== 'All Events' ? options.event : undefined;
   const specificPatch = options.patch ? options.patch : undefined;
-  const trendGames = index.scoutingGames
+  const tierOneGames = tierOneScoutingGames(index.scoutingGames);
+  const tierOnePatches = new Set(tierOneGames.flatMap((game) => game.patch ? [normalizePatchKey(game.patch)] : []));
+  const tierOneIndex = {
+    ...index,
+    scoutingGames: tierOneGames,
+    patchesByRecency: index.patchesByRecency.filter((patch) => tierOnePatches.has(normalizePatchKey(patch))),
+  };
+  const trendGames = tierOneGames
     .filter((game) => game.actions.some((action) => action.teamId === teamId && (side === 'all' || action.side === side)))
     .sort(compareGameDate);
   const indexedGames = trendGames
@@ -703,7 +758,7 @@ export function buildTeamScoutingBrief(
     .filter((game) => !specificPatch || game.patch === specificPatch);
   if (indexedGames.length === 0) return makeEmptyBrief('no-drafts', teamId, side, window, minSample);
 
-  const selected = selectScoutingWindow(index, indexedGames, window, recentDraftCount);
+  const selected = selectScoutingWindow(tierOneIndex, indexedGames, window, recentDraftCount);
   const games = selected.games;
   if (games.length === 0) {
     const brief = makeEmptyBrief(selected.unavailableReason ? 'window-unavailable' : 'no-drafts', teamId, side, window, minSample, selected.label, indexedGames.length);
@@ -717,7 +772,7 @@ export function buildTeamScoutingBrief(
   // patch first, per the index's patchesByRecency ordering; unknown patches
   // sort last), then by slot within each patch. Single-patch and recent
   // windows keep the plain slot ordering above.
-  const patchRank = new Map((index.patchesByRecency ?? []).map((patch, rank) => [patch, rank]));
+  const patchRank = new Map((tierOneIndex.patchesByRecency ?? []).map((patch, rank) => [patch, rank]));
   const byPatchThenSlot = (entries: ScoutingPickTiming[], latestFirst: boolean) => [...entries].sort((left, right) => {
     const rank = (entry: ScoutingPickTiming) => patchRank.get(entry.patch ?? '') ?? Number.MAX_SAFE_INTEGER;
     return rank(left) - rank(right)
@@ -746,7 +801,7 @@ export function buildTeamScoutingBrief(
     // outside the top 6 by count) before the role filter ever sees them.
     topPicks: rankRates(games, teamId, side, 'pick', Number.POSITIVE_INFINITY),
     topBans: rankRates(games, teamId, side, 'ban', maxEntries),
-    trends: getTrendComparison(index, trendGames, teamId, side, window, recentDraftCount, minSample, specificEvent, specificPatch),
+    trends: getTrendComparison(tierOneIndex, trendGames, teamId, side, window, recentDraftCount, minSample, specificEvent, specificPatch),
     priorityPicks,
     savedForLast,
     commonDuos: pairMetrics(games, teamId, side, false, maxEntries),

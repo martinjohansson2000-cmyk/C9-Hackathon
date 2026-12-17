@@ -28,12 +28,14 @@ The private `.draft-lab/recommendation_review_queue.json` contains each board im
 
 ## Review procedure
 
-1. Start the app with `npm run dev`, open **Draft review**, and load the review queue.
-2. Use the queue map and previous/next controls to review every listed turn. The board contains only actions preceding that turn; future actions and the current observed action are not shown.
+There is no mounted Draft Review workspace or browser-based annotation/persistence UI in the current app. `src/services/DraftReview.ts` validates queue/key and annotations and assembles reports; it does not render a reviewer interface or persist progress. Until a separate reviewer client is available, this protocol defines the intended human process but cannot be completed through the app.
+
+1. Use a separately managed reviewer client to load only `.draft-lab/recommendation_review_queue.json`. Do not expose `.draft-lab/recommendation_review_key.json` during rating.
+2. Review every listed turn in its pre-action context. The board contains only actions preceding that turn; future actions and the current observed action are not shown.
 3. Judge the recommendation as if preparing the draft at that point. Consider the displayed intent, evidence and its support, alternatives, and stability. Do not use knowledge of the match result or whether the professional selected the same champion as the decision rule.
-4. Save each turn before moving on. Progress is stored in this browser and can be exported as a JSON review report; import that report with the same bundle to continue in another browser.
-5. Only after the queue shows all turns reviewed, load the separate answer key. Treat observed agreement as descriptive context only; it is not a quality label.
-6. Export the final JSON report and preserve it with the review bundle and the pipeline manifest. The failure taxonomy contains reviewer-selected tags and concrete notes; it is not inferred from model features or from the observed action.
+4. Record and securely preserve each completed annotation using the `DraftReviewAnnotation` schema. The repository service does not save browser progress or provide import/export UI.
+5. Only after all ratings are committed, make the separate answer key available. Treat observed agreement as descriptive context only; it is not a quality label.
+6. Assemble the report with `buildDraftReviewReport()` in `src/services/DraftReview.ts` and preserve it with the review bundle and pipeline manifest. The failure taxonomy contains reviewer-selected tags and concrete notes; it is not inferred from model features or the observed action.
 
 ## Per-turn rubric
 

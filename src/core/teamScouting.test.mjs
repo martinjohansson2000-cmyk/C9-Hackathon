@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getDraftSequence } from './draftCore.ts';
-import { buildTeamPoolSynergyIndex, buildTeamScoutingBrief, catalogueScoutingPicks, filterTrendEntriesByRole, laneGamesInSliceByChampion, listScoutingEvents, listScoutingPatches, listScoutingWindowYears, resolveCandidateRoles, resolveScoutingPickRoles, scoutingRolePicksFromProfiles, selectScoutingPicksByRole } from './teamScouting.ts';
+import { buildDraftApproachSampleLadder, buildTeamPoolSynergyIndex, buildTeamScoutingBrief, catalogueScoutingPicks, filterTrendEntriesByRole, isExactPickOrderGame, laneGamesInSliceByChampion, listScoutingEvents, listScoutingPatches, listScoutingWindowYears, normalizeScoutingTeamAliases, resolveCandidateRoles, resolveScoutingPickRoles, scoutingRolePicksFromProfiles, selectScoutingPicksByRole } from './teamScouting.ts';
 
 const pickSets = [
   [1, 2, 3, 4, 5],
@@ -47,6 +47,7 @@ function makeGame(index, patch, targetSide, targetPicks, targetBans) {
     seriesId: `series-${index}`,
     gameId: `game-${index}`,
     gameNumber: 1,
+    event: 'LCK Spring 2026',
     patch,
     startedAt: `2026-01-${String(index).padStart(2, '0')}T10:00:00Z`,
     actions,
@@ -61,6 +62,44 @@ const scoutingGames = pickSets.map((picks, index) => makeGame(
   index < 3 ? [21, 22, 23, 24, 25] : [21, 26, 27, 28, 29],
 ));
 
+test('exact pick-order inference excludes pre-2025 and synthetic-order games', () => {
+  const exact2026 = makeGame(21, '16.23', 'blue', [1, 2, 3, 4, 5], [21, 22, 23, 24, 25]);
+  const synthetic2026 = {
+    ...makeGame(22, '16.23', 'blue', [6, 7, 8, 9, 10], [21, 22, 23, 24, 25]),
+    seasonYear: 2026, isFearlessEra: true, hasExactPickOrder: false,
+  };
+  const exact2024 = {
+    ...makeGame(23, '16.23', 'blue', [11, 12, 13, 14, 15], [21, 22, 23, 24, 25]),
+    startedAt: '2024-05-01T10:00:00Z', seasonYear: 2024, isFearlessEra: false, hasExactPickOrder: true,
+  };
+  const exact2014 = {
+    ...makeGame(24, '14.1', 'blue', [16, 17, 18, 19, 20], [21, 22, 23, 24, 25]),
+    startedAt: '2014-05-01T10:00:00Z', seasonYear: 2014, isFearlessEra: false, hasExactPickOrder: true,
+  };
+  assert.equal(isExactPickOrderGame(exact2026), true, 'legacy games without flags keep prior behavior');
+  assert.equal(isExactPickOrderGame(synthetic2026), false);
+  assert.equal(isExactPickOrderGame(exact2024), false);
+  assert.equal(isExactPickOrderGame(exact2014), false);
+
+  const gatedIndex = {
+    version: 4,
+    generatedAt: '2026-01-08T10:00:00Z',
+    completedGames: 4,
+    indexedGames: 4,
+    patchesByRecency: ['16.23'],
+    turns: {},
+    objectiveGames: [],
+    scoutingGames: [exact2026, synthetic2026, exact2024, exact2014],
+  };
+  const brief = buildTeamScoutingBrief(gatedIndex, 'enemy-team', { window: 'all-patches' });
+  const timedChampionIds = brief.priorityPicks.map((entry) => entry.championId);
+  assert.ok(timedChampionIds.includes(1), 'verified-order 2026 game informs pick timing');
+  assert.ok(!timedChampionIds.includes(6), 'synthetic-order game is excluded from slot timing');
+  assert.ok(!timedChampionIds.includes(11), 'pre-2025 game is excluded from slot timing');
+  assert.ok(!timedChampionIds.includes(16), '2014 records remain presence evidence only, not Fearless turn-order data');
+  assert.ok(brief.topPicks.some((entry) => entry.championId === 6), 'presence counts still include the synthetic-order game');
+});
+
 const index = {
   version: 4,
   generatedAt: '2026-01-08T10:00:00Z',
@@ -72,12 +111,83 @@ const index = {
   scoutingGames,
 };
 
+test('team scouting and sample ladders exclude Tier 2+, unknown, and missing-event games', () => {
+  const tierOne = makeGame(31, '16.23', 'blue', [1, 2, 3, 4, 5], [21, 22, 23, 24, 25]);
+  const tierTwo = { ...makeGame(32, '16.24', 'blue', [6, 7, 8, 9, 10], [26, 27, 28, 29, 30]), event: 'HLL 2026' };
+  const unknown = { ...makeGame(33, '16.24', 'blue', [11, 12, 13, 14, 15], [31, 32, 33, 34, 35]), event: 'Regional Invitational' };
+  const missingEvent = { ...makeGame(34, '16.24', 'blue', [16, 17, 18, 19, 20], [36, 37, 38, 39, 40]), event: undefined };
+  const mixedIndex = { ...index, patchesByRecency: ['16.24', '16.23'], scoutingGames: [tierOne, tierTwo, unknown, missingEvent] };
+
+  const brief = buildTeamScoutingBrief(mixedIndex, 'enemy-team', { window: 'all-patches' });
+  assert.equal(brief.totalDrafts, 1);
+  assert.deepEqual(brief.topPicks.map(({ championId }) => championId), [1, 2, 3, 4, 5]);
+  assert.deepEqual(listScoutingPatches(mixedIndex, 'enemy-team'), ['16.23']);
+  assert.deepEqual(listScoutingEvents(mixedIndex, 'enemy-team', 2026), ['LCK Spring 2026']);
+
+  const ladder = buildDraftApproachSampleLadder(mixedIndex, 'enemy-team', '16.24', 'blue', 'red');
+  assert.equal(ladder.selectedPatchGames, 0, 'lower-tier-only patches remain 0G in Coach scouting');
+  assert.equal(ladder.currentTeamGames.length, 0);
+  assert.equal(ladder.previousPatch, '26.23', 'Tier 2-only recency entries cannot block the previous Tier 1 patch fallback');
+  assert.equal(ladder.previousTeamGames.length, 1);
+
+  const synergy = buildTeamPoolSynergyIndex([tierOne, tierTwo, unknown, missingEvent], 'enemy-team');
+  assert.equal(synergy.size, 0, 'lower-tier and unknown events do not contribute player-pool pairs');
+});
+
+test('year selection lists every archived Tier 1 team year and scopes draft counts to the chosen year', () => {
+  const games = [
+    { ...makeGame(40, '14.1', 'blue', [1, 2, 3, 4, 5], [21, 22, 23, 24, 25]), startedAt: '2014-02-01T10:00:00Z', seasonYear: 2014 },
+    { ...makeGame(41, '14.2', 'red', [6, 7, 8, 9, 10], [21, 22, 23, 24, 25]), startedAt: '2024-03-01T10:00:00Z', seasonYear: 2024 },
+    { ...makeGame(42, '15.1', 'blue', [11, 12, 13, 14, 15], [21, 22, 23, 24, 25]), startedAt: '2025-03-01T10:00:00Z', seasonYear: 2025 },
+    { ...makeGame(43, '16.1', 'red', [16, 17, 18, 19, 20], [21, 22, 23, 24, 25]), startedAt: '2026-03-01T10:00:00Z', seasonYear: 2026 },
+    { ...makeGame(44, '16.2', 'blue', [26, 27, 28, 29, 30], []), startedAt: '2026-04-01T10:00:00Z', event: 'HLL 2026' },
+  ];
+  const archiveIndex = { ...index, scoutingGames: games, patchesByRecency: ['16.1', '15.1', '14.2', '14.1'] };
+
+  assert.deepEqual(listScoutingWindowYears(archiveIndex, 'enemy-team'), [2026, 2025, 2024, 2014]);
+  const historicalBrief = buildTeamScoutingBrief(archiveIndex, 'enemy-team', { window: 'year-2024' });
+  assert.equal(historicalBrief.totalDrafts, 1);
+  assert.equal(historicalBrief.patchWindow, 'Calendar year 2024');
+  assert.deepEqual(listScoutingEvents(archiveIndex, 'enemy-team', 2024), ['LCK Spring 2026']);
+  assert.doesNotMatch(JSON.stringify(historicalBrief), /NaN|Infinity|undefined/);
+});
+
+test('historical franchise aliases map to the selected current team without changing source records or slot eligibility', () => {
+  const legacyGame = {
+    ...makeGame(45, '4.1', 'blue', [1, 2, 3, 4, 5], [21, 22, 23, 24, 25]),
+    gameId: 'legacy-game-2014',
+    seriesId: 'legacy-series-2014',
+    team1Id: 'legacy-blue-id',
+    team2Id: 'legacy-red-id',
+    team1Name: 'Legacy Org',
+    team2Name: 'Rival Org',
+    source: 'oracles_elixir',
+    event: 'LCK 2014',
+    startedAt: '2014-06-01T10:00:00Z',
+    seasonYear: 2014,
+    isFearlessEra: false,
+    hasExactPickOrder: false,
+    actions: makeGame(46, '4.1', 'blue', [1, 2, 3, 4, 5], [21, 22, 23, 24, 25]).actions.map((action) => ({
+      ...action,
+      teamId: action.side === 'blue' ? 'legacy-blue-id' : 'legacy-red-id',
+    })),
+  };
+  const originalIndex = { ...index, scoutingGames: [legacyGame] };
+  const remapped = normalizeScoutingTeamAliases(originalIndex, 'current-team', ['Current Org', 'Legacy Org']);
+
+  assert.deepEqual(listScoutingWindowYears(remapped, 'current-team'), [2014]);
+  assert.equal(buildTeamScoutingBrief(remapped, 'current-team', { window: 'year-2014' }).totalDrafts, 1);
+  assert.equal(isExactPickOrderGame(remapped.scoutingGames[0]), false, 'team alias mapping cannot promote reconstructed Oracle order');
+  assert.equal(originalIndex.scoutingGames[0].actions[0].teamId, 'legacy-blue-id', 'source index remains immutable');
+  assert.equal(remapped.scoutingGames[0].actions[0].teamId, 'current-team');
+});
+
 test('team-pool duo fit is smoothed against the team baseline and capped to a secondary signal', () => {
   const games = Array.from({ length: 20 }, (_, gameIndex) => {
     const pair = gameIndex < 10 ? [1, 2] : [2, 3];
     const winnerTeamId = gameIndex < 8 ? 'target-team' : gameIndex < 10 ? 'other-team' : gameIndex < 12 ? 'target-team' : 'other-team';
     return {
-      gameId: `synergy-${gameIndex}`, seriesId: 'synergy-series', gameNumber: 1, patch: '26.24', winnerTeamId,
+      gameId: `synergy-${gameIndex}`, seriesId: 'synergy-series', gameNumber: 1, patch: '26.24', event: 'LCK Spring 2026', winnerTeamId,
       actions: [
         ...pair.map((championId, index) => ({ sequenceNumber: index + 1, teamId: 'target-team', side: 'blue', type: 'pick', championId })),
         { sequenceNumber: 3, teamId: 'other-team', side: 'red', type: 'pick', championId: 4 },
@@ -611,9 +721,9 @@ test('event scoping inside a year window limits denominators to that event slice
   assert.equal(firstEvent.trends.afterDrafts, 2);
 
   const allEvents = buildTeamScoutingBrief(eventIndex, 'enemy-team', { window: 'year-2026', event: 'All Events', minSample: 2 });
-  assert.equal(allEvents.totalDrafts, 5, 'All Events keeps missing-metadata drafts in the year slice');
+  assert.equal(allEvents.totalDrafts, 4, 'All Events keeps only recognized Tier 1 drafts in the year slice');
   const noEventOpt = buildTeamScoutingBrief(eventIndex, 'enemy-team', { window: 'year-2026', minSample: 2 });
-  assert.equal(noEventOpt.totalDrafts, 5, 'omitting the event option is equivalent to All Events');
+  assert.equal(noEventOpt.totalDrafts, 4, 'omitting the event option is equivalent to All Events');
 });
 
 test('year windows compare selected year against the previous available year with exact uneven counts', () => {

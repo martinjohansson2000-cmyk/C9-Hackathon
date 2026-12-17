@@ -1,18 +1,17 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { normalizeEntityName } from './core/entityNormalization.ts';
-import { getDraftPolicyRoleState } from './core/draftCore.ts';
 import { countPatchOverviewGamesByPatch, CURRENT_LIVE_PATCH, formatPatchLabel, formatPatchOptionLabel, parsePatchKey } from './core/patchMeta.ts';
 import { HISTORICAL_PATCHES, mergePatchCatalogs } from './core/riotPatchCatalog.ts';
 import { listScoutingPatches } from './core/teamScouting.ts';
 import { loadPatchBalanceFeed } from './core/patchBalanceFeed.ts';
 import { useDraftConsole } from './hooks/useDraftConsole.ts';
 import { ChampionPool } from './components/ChampionPool.tsx';
-import { CoachDrawer } from './components/CoachDrawer.tsx';
+import type { DraftDecision } from './services/DraftDecisionEngine.ts';
+import type { DraftScenario } from './services/DraftScenarioPlanner.ts';
 import { shouldAutoActivateLiveTab, type CoachSection } from './components/coachTabGuidance.ts';
 import { diffNewGameIds, fetchGameIdSnapshot, launchStatusLabel, summarizeRoleAudit, type LaunchDataStatus } from './services/liveDataRefresh.ts';
 import { DraftBoard } from './components/DraftBoard.tsx';
-import { MatchDataHub } from './components/MatchDataHub.tsx';
 import { TeamMark } from './components/TeamMark.tsx';
 import type { TeamIdentity } from './components/TeamMark.tsx';
 import { getTeamsByRegion, REGIONS } from './data/teams.ts';
@@ -20,8 +19,6 @@ import type { Team } from './data/teams.ts';
 import { championService, updateDataDragonVersion } from './services/ChampionService.ts';
 import { checkPatchLaunch, readPatchLaunchCache, resolveLatestPatchSelection } from './services/patchLaunchUpdater.ts';
 import { gridDataService } from './services/GridDataService.ts';
-import { buildDraftDecision } from './services/DraftDecisionEngine.ts';
-import { planDraftScenarios } from './services/DraftScenarioPlanner.ts';
 import type { DraftScenarioInput } from './services/DraftScenarioPlanner.ts';
 import { buildDraftPickEvidence } from './services/DraftTurnHistory.ts';
 import { getDraftSetupValidationError } from './services/DraftSeriesState.ts';
@@ -33,9 +30,16 @@ import type { GridGame, GridSeries } from './types/MatchData.ts';
 import type { SelectedPlayer, TeamSide } from './types/Draft.ts';
 
 const TEAMS_BY_REGION = getTeamsByRegion();
+const LazyCoachDrawer = lazy(() => import('./components/CoachDrawer.tsx').then(({ CoachDrawer }) => ({ default: CoachDrawer })));
+const LazyMatchDataHub = lazy(() => import('./components/MatchDataHub.tsx').then(({ MatchDataHub }) => ({ default: MatchDataHub })));
 
 type Workspace = 'draft' | 'hub';
 type CoachTab = CoachSection;
+type DraftDecisionWorkerResponse = {
+  scenarios: DraftScenario[];
+  decision?: DraftDecision;
+  error?: string;
+};
 
 function resolveGridTeam(team: TeamIdentity | undefined, teams: ReturnType<typeof gridDataService.getTeams>) {
   if (!team) return undefined;
@@ -393,7 +397,13 @@ function App() {
   const [latestDetectedPatch, setLatestDetectedPatch] = useState(cachedPatchLaunch?.latestPatch ?? '');
   const [workspace, setWorkspace] = useState<Workspace>('draft');
   const [coachOpen, setCoachOpen] = useState(false);
+  const [coachDrawerLoaded, setCoachDrawerLoaded] = useState(false);
   const [coachTab, setCoachTab] = useState<CoachTab>('opponent');
+  const [decisionContext, setDecisionContext] = useState<{
+    scenarios: DraftScenario[];
+    decision?: DraftDecision;
+    loading: boolean;
+  }>({ scenarios: [], loading: false });
   const [dataStatus, setDataStatus] = useState<LaunchDataStatus>('updating');
   const [structuralWarningCount, setStructuralWarningCount] = useState(0);
   const [missingExplicitCount, setMissingExplicitCount] = useState(0);
@@ -559,12 +569,14 @@ function App() {
 
   const blueTeam = draft.blueTeam;
   const redTeam = draft.redTeam;
+  const effectiveBlueTeam = draft.activeGame?.teamSides?.blue ?? blueTeam;
+  const effectiveRedTeam = draft.activeGame?.teamSides?.red ?? redTeam;
   const boardTeams = useMemo(() => ({
-    blue: blueTeam || { name: '', region: '' },
-    red: redTeam || { name: '', region: '' },
-  }), [blueTeam, redTeam]);
-  const blueGridTeam = resolveGridTeam(blueTeam || undefined, gridTeams);
-  const redGridTeam = resolveGridTeam(redTeam || undefined, gridTeams);
+    blue: effectiveBlueTeam || { name: '', region: '' },
+    red: effectiveRedTeam || { name: '', region: '' },
+  }), [effectiveBlueTeam, effectiveRedTeam]);
+  const blueGridTeam = resolveGridTeam(effectiveBlueTeam || undefined, gridTeams);
+  const redGridTeam = resolveGridTeam(effectiveRedTeam || undefined, gridTeams);
   const gridTeamIds = useMemo(() => ({
     ...(blueGridTeam ? { blue: blueGridTeam.teamId } : {}),
     ...(redGridTeam ? { red: redGridTeam.teamId } : {}),
@@ -601,13 +613,11 @@ function App() {
   }, [rosterIds]);
 
   const championById = useMemo(() => new Map(champions.map((champion) => [champion.id, champion])), [champions]);
-  const roleCatalog = useMemo(() => Object.fromEntries(champions.map(({ id, roles }) => [id, { roles }])), [champions]);
-  const roleStates = useMemo(() => ({
-    blue: getDraftPolicyRoleState(draft.draftState.picks.blue.map(({ championId }) => championId), roleCatalog),
-    red: getDraftPolicyRoleState(draft.draftState.picks.red.map(({ championId }) => championId), roleCatalog),
-  }), [draft.draftState.picks, roleCatalog]);
+  const nextPendingGame = draft.series?.find((candidate) => candidate.status === 'pending' && candidate.index > (draft.activeGame?.index ?? -1));
   const decisionInput = useMemo<DraftScenarioInput | undefined>(() => {
-    if (!draft.series || !draft.activeGame || !champions.length || (draft.draftState.phase !== 'ban' && draft.draftState.phase !== 'pick')) {
+    if (!coachOpen || coachTab !== 'live' || workspace !== 'draft'
+      || !draft.series || !draft.activeGame || !champions.length
+      || (draft.draftState.phase !== 'ban' && draft.draftState.phase !== 'pick')) {
       return undefined;
     }
     const userSide = draft.draftState.userSide;
@@ -633,12 +643,48 @@ function App() {
       teamNames: { blue: boardTeams.blue.name, red: boardTeams.red.name },
     };
     return input;
-  }, [boardTeams, champions, draft.activeGame, draft.draftState, draft.series, draftPickEvidence, gridTeamIds, insights, lineups, policySnapshotResult?.snapshot]);
+  }, [boardTeams, champions, coachOpen, coachTab, draft.activeGame, draft.draftState, draft.series, draftPickEvidence, gridTeamIds, insights, lineups, policySnapshotResult?.snapshot, workspace]);
 
-  const decisionContext = useMemo(() => {
-    if (!decisionInput) return { scenarios: [], decision: undefined };
-    const scenarios = planDraftScenarios(decisionInput);
-    return { scenarios, decision: buildDraftDecision(decisionInput, scenarios) };
+  useEffect(() => {
+    if (!decisionInput) {
+      setDecisionContext({ scenarios: [], loading: false });
+      return;
+    }
+
+    let active = true;
+    let worker: Worker;
+    try {
+      worker = new Worker(new URL('./services/draftDecisionWorker.ts', import.meta.url), { type: 'module' });
+    } catch {
+      setDecisionContext({ scenarios: [], loading: false });
+      return;
+    }
+
+    setDecisionContext({ scenarios: [], loading: true });
+    worker.onmessage = (event: MessageEvent<DraftDecisionWorkerResponse>) => {
+      if (!active) return;
+      setDecisionContext({
+        scenarios: event.data.scenarios,
+        decision: event.data.decision,
+        loading: false,
+      });
+      worker.terminate();
+    };
+    worker.onerror = () => {
+      if (active) setDecisionContext({ scenarios: [], loading: false });
+      worker.terminate();
+    };
+    try {
+      worker.postMessage({ input: decisionInput });
+    } catch {
+      worker.terminate();
+      setDecisionContext({ scenarios: [], loading: false });
+    }
+
+    return () => {
+      active = false;
+      worker.terminate();
+    };
   }, [decisionInput]);
 
   const policySnapshotStatus = policySnapshotResult?.reason;
@@ -668,12 +714,21 @@ function App() {
   const resetSeries = () => {
     setCoachOpen(false);
     draft.reset();
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('game')) {
+        url.searchParams.delete('game');
+        window.history.replaceState(null, '', url);
+      }
+    } catch {
+      // URL cleanup is best-effort; the store reset above is authoritative.
+    }
   };
 
   return (
     <div className="app-shell">
       <header className="app-header">
-        <a className="brand" href="#draft-room" onClick={(event) => { event.preventDefault(); setWorkspace('draft'); }} aria-label="Rift Draft home">
+        <a className="brand" href="#draft-room" title="Reset series" onClick={(event) => { event.preventDefault(); resetSeries(); setWorkspace('draft'); }} aria-label="Rift Draft home — reset series">
           <span className="brand-mark" aria-hidden="true" />
           <span>RIFT <b>DRAFT</b></span>
         </a>
@@ -693,7 +748,9 @@ function App() {
 
       <main className="app-main">
         {workspace === 'hub'
-          ? <MatchDataHub series={gridSeries} games={gridGames} champions={champions} draftState={draft.draftState} insights={insights} loading={loadStatus === 'loading'} macroGames={insights?.macroGames} />
+          ? <Suspense fallback={<p className="empty-note" role="status">Loading Match Data Hub…</p>}>
+            <LazyMatchDataHub series={gridSeries} games={gridGames} champions={champions} draftState={draft.draftState} insights={insights} loading={loadStatus === 'loading'} macroGames={insights?.macroGames} />
+          </Suspense>
           : !draft.series
             ? <div className="setup-workspace">
               <SetupScreen
@@ -724,9 +781,9 @@ function App() {
             : <div className="draft-workspace">
               <div className="workspace-bar">
                 <div className="workspace-matchup">
-                  {blueTeam && <TeamMark team={blueTeam} compact />}
-                  <strong>{blueTeam?.name}</strong><span>VS</span><strong>{redTeam?.name}</strong>
-                  {redTeam && <TeamMark team={redTeam} compact />}
+                  {effectiveBlueTeam && <TeamMark team={effectiveBlueTeam} compact />}
+                  <strong>{effectiveBlueTeam?.name}</strong><span>VS</span><strong>{effectiveRedTeam?.name}</strong>
+                  {effectiveRedTeam && <TeamMark team={effectiveRedTeam} compact />}
                 </div>
                 <span className="workspace-patch mono">PATCH {formatPatchLabel(selectedPatch)}</span>
                 <div className="workspace-actions">
@@ -742,8 +799,10 @@ function App() {
                   currentAction={draft.activeAction}
                   championById={championById}
                   teams={boardTeams}
-                  roleStates={roleStates}
                   playersBySide={playersBySide}
+                  onOpenNextGame={nextPendingGame ? () => draft.openGameInNewTab(nextPendingGame.index) : undefined}
+                  onSetCompletedRoleAssignment={(side, assignment) => draft.setGameRoleAssignment(draft.activeGameIndex, side, assignment)}
+                  nextGameNumber={nextPendingGame?.gameNumber}
                   game={draft.activeGame}
                   series={draft.series}
                   activeGameIndex={draft.activeGameIndex}
@@ -752,7 +811,62 @@ function App() {
               </div>
 
               {draft.activeGame?.status === 'complete'
-                ? <section className="completed-state"><span className="eyebrow mono">GAME {draft.activeGame.gameNumber} COMPLETE</span><h2>Review the recorded draft.</h2><p>Choose another available game tab or open Coach for the action log.</p></section>
+                ? <>
+                  <section className="completed-state"><div className="completed-state-main">
+                    <div className="completed-state-copy">
+                      <span className="eyebrow mono">GAME {draft.activeGame.gameNumber} COMPLETE</span>
+                      <h2>Review the recorded draft.</h2>
+                      <p>Choose another available game tab or open Coach for the action log.</p>
+                    </div>
+                  {(() => {
+                    const nextGame = draft.series?.find((candidate) => candidate.status === 'pending' && candidate.index > (draft.activeGame?.index ?? -1));
+                    if (!nextGame) return draft.series && draft.series.every((candidate) => candidate.status === 'complete')
+                      ? <p>Series complete — every game in this Fearless series is finished.</p>
+                      : null;
+                    const setupTeams = [draft.blueTeam, draft.redTeam].filter((team): team is NonNullable<typeof team> => Boolean(team));
+                    const assignedSides = nextGame.teamSides ?? (setupTeams.length === 2 ? { blue: setupTeams[0], red: setupTeams[1] } : null);
+                    return <div className="completed-next-game">
+                      <div className="completed-next-heading">
+                        <span className="completed-next-eyebrow mono">NEXT UP</span>
+                        <strong>Game {nextGame.gameNumber}</strong>
+                      </div>
+                      <div className="completed-next-controls">
+                        {assignedSides && setupTeams.map((team) => {
+                          const otherTeam = setupTeams.find((candidate) => candidate.id !== team.id) ?? team;
+                          return (
+                            <div key={team.id} className="completed-next-field">
+                              <span className="completed-next-team-label">{team.name} plays</span>
+                              <span role="group" aria-label={`${team.name} side for Game ${nextGame.gameNumber}`} className="segmented-control completed-next-segmented">
+                                {(['blue', 'red'] as const).map((side) => {
+                                  const isAssigned = assignedSides[side].id === team.id;
+                                  return (
+                                    <button
+                                      key={side}
+                                      type="button"
+                                      className={isAssigned ? `segment ${side} is-selected` : 'segment'}
+                                      aria-pressed={isAssigned}
+                                      onClick={() => draft.setGameTeamSides(nextGame.index, side === 'blue' ? { blue: team, red: otherTeam } : { blue: otherTeam, red: team })}
+                                    >{side.toUpperCase()}</button>
+                                  );
+                                })}
+                              </span>
+                            </div>
+                          );
+                        })}
+                        <div className="completed-next-field">
+                          <span className="completed-next-team-label">First pick</span>
+                          <span role="group" aria-label={`First pick for Game ${nextGame.gameNumber}`} className="segmented-control completed-next-segmented">
+                            {(['blue', 'red'] as const).map((side) => (
+                              <button key={side} type="button" className={nextGame.firstPickSide === side ? `segment ${side} is-selected` : 'segment'} aria-pressed={nextGame.firstPickSide === side} onClick={() => draft.setGameFirstPickSide(nextGame.index, side)}>{side.toUpperCase()}</button>
+                            ))}
+                          </span>
+                        </div>
+                      </div>
+                      <button type="button" className="quiet-button mono completed-next-open" onClick={() => draft.openGameInNewTab(nextGame.index)}>OPEN GAME {nextGame.gameNumber} IN NEW TAB</button>
+                    </div>;
+                  })()}
+                  </div></section>
+                </>
                 : <ChampionPool
                   champions={champions}
                   isAvailable={draft.isChampionAvailable}
@@ -765,28 +879,38 @@ function App() {
             </div>}
       </main>
 
-      {workspace === 'draft' && (
-        <CoachDrawer
-          open={coachOpen}
-          onOpenChange={setCoachOpen}
-          tab={coachTab}
-          onTabChange={setCoachTab}
-          hasTeams={!!blueTeam && !!redTeam}
-          state={draft.draftState}
-          game={draft.activeGame || null}
-          teams={boardTeams}
-          insights={insights}
-          gridTeamIds={gridTeamIds}
-          lineups={lineups}
-          championById={championById}
-          decision={decisionContext.decision}
-          scenarios={decisionContext.scenarios}
-          selectedPatch={selectedPatch}
-          patchOptions={patchOptions}
-          policySnapshotStatus={policySnapshotStatus}
-          canLockRecommendation={canLockRecommendation}
-          onLock={(id) => draft.activeAction && draft.applyAction(draft.activeAction.type, id)}
-        />
+      {workspace === 'draft' && !coachOpen && (
+        <button className="coach-trigger mono" type="button" onClick={() => { setCoachDrawerLoaded(true); setCoachOpen(true); }} aria-label="Open coach drawer">
+          OPEN <span aria-hidden="true">←</span>
+        </button>
+      )}
+      {workspace === 'draft' && coachDrawerLoaded && (
+        <Suspense fallback={<div className="coach-overlay" role="status"><div className="coach-drawer"><p>Loading Coach workspace…</p></div></div>}>
+          <LazyCoachDrawer
+            open={coachOpen}
+            onOpenChange={setCoachOpen}
+            showTrigger={false}
+            tab={coachTab}
+            onTabChange={setCoachTab}
+            hasTeams={!!blueTeam && !!redTeam}
+            state={draft.draftState}
+            game={draft.activeGame || null}
+            series={draft.series}
+            teams={boardTeams}
+            insights={insights}
+            gridTeamIds={gridTeamIds}
+            lineups={lineups}
+            championById={championById}
+            decision={decisionContext.decision}
+            scenarios={decisionContext.scenarios}
+            decisionLoading={decisionContext.loading}
+            selectedPatch={selectedPatch}
+            patchOptions={patchOptions}
+            policySnapshotStatus={policySnapshotStatus}
+            canLockRecommendation={canLockRecommendation}
+            onLock={(id) => draft.activeAction && draft.applyAction(draft.activeAction.type, id)}
+          />
+        </Suspense>
       )}
     </div>
   );

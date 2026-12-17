@@ -28,7 +28,7 @@ const defaultDataRoot = join(projectRoot, 'src', 'stl-hackathon-2026-grid-starte
 // corpus. Hub-only: scouting aggregates keep using the served files.
 export const HUB_SERIES_INDEX_HEADER = 'series_id,event,stage,scheduled_start,teams,file';
 export const HUB_GAMES_INDEX_HEADER = 'title,series_id,game_id,riot_match_id,game_number,map,patch,started_at,finished,winner_team_id,team1_id,team1_name,team1_side,team1_score,team2_id,team2_name,team2_side,team2_score';
-export const HUB_ROSTERS_INDEX_HEADER = 'title,series_id,game_id,game_number,team_id,team_name,side,player_id,player_name,character_id,character_name,participation_status';
+export const HUB_ROSTERS_INDEX_HEADER = 'title,series_id,game_id,game_number,team_id,team_name,side,player_id,player_name,character_id,character_name,participation_status,role';
 
 function hubCsvField(value) {
   const text = String(value ?? '');
@@ -98,6 +98,7 @@ export function buildHubGameAndRosterIndexRows(seriesId, state) {
           player.character?.id !== undefined ? String(player.character.id) : '',
           typeof player.character?.name === 'string' ? player.character.name : '',
           typeof player.participationStatus === 'string' ? player.participationStatus : '',
+          typeof player.role === 'string' ? player.role : '',
         ]);
       }
     });

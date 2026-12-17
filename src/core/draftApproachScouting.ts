@@ -15,8 +15,10 @@ import {
   formatPatchLabel,
   normalizeMatchupEdge,
   normalizePatchKey,
+  parsePatchKey,
   projectPatchMatchupRipples,
   buildPatchExposureEvidence,
+  buildPatchItemBuildRates,
   type PatchChampionMeta,
   type PatchImpactCalibration,
   type PatchMatchupMatrix,
@@ -24,7 +26,8 @@ import {
   type PatchSystemExposureProjection,
 } from './patchMeta.ts';
 import { DRAFT_ROLES, normalizeDraftRole } from './draftCore.ts';
-import { buildDraftApproachSampleLadder, buildTeamPoolSynergyIndex, scoutingRolePicksFromProfiles, type DraftApproachSampleLadder, type TeamPoolSynergyEvidence, type WeightedScoutingGame } from './teamScouting.ts';
+import { tierOneScoutingGames } from './leagueTier.ts';
+import { buildDraftApproachSampleLadder, buildTeamPoolSynergyIndex, isExactPickOrderGame, scoutingRolePicksFromProfiles, type DraftApproachSampleLadder, type TeamPoolSynergyEvidence, type WeightedScoutingGame } from './teamScouting.ts';
 
 export type ContributionJob = 'Engage/Frontline' | 'Peel/Disengage' | 'DPS/Carry' | 'Dive/Pick' | 'Poke/Siege' | 'Utility';
 export type ContributionDamage = 'AD' | 'AP' | 'Mixed';
@@ -52,6 +55,10 @@ export interface DraftApproachBoardInput {
   ourTeamName: string;
   opponentTeamName: string;
   coachingSide: TeamSide;
+  /** Actual first-pick side for the active game; defaults to the coaching side. Series context only — never scouting data. */
+  firstPickSide?: TeamSide;
+  /** Champions locked by prior Fearless drafts; excluded from picks/bans in this game. Series context only. */
+  lockedChampionIds?: readonly number[];
   ourRegion?: string;
   opponentRegion?: string;
   teamProfiles?: Readonly<Record<string, DraftApproachTeamProfile>>;
@@ -78,6 +85,8 @@ export interface DraftApproachBoardSample {
   patchGapTo: string;
   calibrationMode: PatchImpactCalibration['mode'];
   calibrationPairedPatches: number;
+  firstPickSide: TeamSide;
+  lockedChampionIds: number[];
 }
 
 export interface DraftApproachBanCall {
@@ -130,6 +139,8 @@ export interface DraftApproachRoleBrief {
   role: string;
   comfortChampionIds: number[];
   comfortPicks: Array<{ championId: number; picks: number }>;
+  /** The opponent's main comfort pick for this role when a prior Fearless draft locked it out. */
+  lockedComfort?: { championId: number; picks: number };
   counter?: {
     ownChampionId: number;
     opponentChampionId: number;
@@ -181,7 +192,7 @@ export interface DraftApproachBoard {
   };
   phaseOneBans: DraftApproachBanCall[];
   expectedEnemyBans: DraftApproachExpectedBan[];
-  opening: { side: TeamSide; slotLabel: 'BLUE B1' | 'RED R1 + R2'; options: DraftApproachOpeningOption[] };
+  opening: { side: TeamSide; slotLabel: string; options: DraftApproachOpeningOption[] };
   phaseTwo: { counters: DraftApproachCounterPivot[]; predictedEnemyBans: Array<{ championId: number; count: number; rate: number }> };
   patchMeta: { regional: PatchMetaWindow; global: PatchMetaWindow; matchupMatrix: PatchMatchupMatrix };
 }
@@ -463,7 +474,7 @@ function enemyBanRate(championId: number, ladder: DraftApproachSampleLadder, ene
 
 function phaseBanCounts(games: readonly DraftScoutingGame[], teamId: string | undefined, min: number, max: number) {
   if (!teamId) return [] as Array<{ championId: number; count: number; rate: number }>;
-  const eligible = uniqueGames(games.filter((game) => game.actions.some((action) => action.teamId === teamId)));
+  const eligible = uniqueGames(games.filter((game) => isExactPickOrderGame(game) && game.actions.some((action) => action.teamId === teamId)));
   const counts = new Map<number, number>();
   for (const game of eligible) {
     const banned = new Set(game.actions.filter((action) => action.teamId === teamId && action.type === 'ban' && action.sequenceNumber >= min && action.sequenceNumber <= max).map(({ championId }) => championId));
@@ -481,6 +492,7 @@ function earlyPickRoleCounts(
   const counts = new Map<string, Map<number, number>>();
   if (!teamId) return counts;
   for (const game of games) {
+    if (!isExactPickOrderGame(game)) continue;
     const picks = game.actions.filter((action) => action.teamId === teamId && action.type === 'pick')
       .sort((left, right) => left.sequenceNumber - right.sequenceNumber).slice(0, 2);
     for (const action of picks) {
@@ -522,8 +534,10 @@ function buildBanCalls(
   matrix: PatchMatchupMatrix,
   duoKeys: ReadonlyMap<string, number>,
   ourTeamName: string,
+  lockedChampionIds: ReadonlySet<number> = new Set(),
 ): DraftApproachBanCall[] {
   const candidates = [...opponentSignals.picks.values()].flatMap((entry) => {
+    if (lockedChampionIds.has(entry.championId)) return [];
     const champion = championById.get(entry.championId);
     if (!champion) return [];
     const prior = lookupChampionPatchPrior(feed, patch, entry.championId);
@@ -562,12 +576,14 @@ function makeOpeningOptions(
   candidates: readonly RankedChampion[],
   side: TeamSide,
   synergyIndex: ReadonlyMap<string, TeamPoolSynergyEvidence>,
+  firstPickSide: TeamSide = side,
 ): DraftApproachOpeningOption[] {
   if (side === 'blue') {
+    const slot = firstPickSide === 'blue' ? 'B1' : 'B2/B3';
     return candidates.slice(0, 3).map((pick, index) => ({
       rank: (index + 1) as 1 | 2 | 3,
       score: percentage(pick.score),
-      label: `B1 · ${pick.contribution.teamfightJob}`,
+      label: `${slot} · ${pick.contribution.teamfightJob}`,
       picks: [pick],
       compositionTag: pick.contribution.contributionTag,
       synergyDeltaPp: pick.teamPoolFitPp,
@@ -603,11 +619,12 @@ function buildCounterPivots(
   championById: ReadonlyMap<number, Champion>,
   globalMeta: PatchMetaWindow,
   matrix: PatchMatchupMatrix,
+  lockedChampionIds: ReadonlySet<number> = new Set(),
 ): DraftApproachCounterPivot[] {
   const pivots: DraftApproachCounterPivot[] = [];
   const earlyBlindPicks = [...earlyRoles.entries()].flatMap(([role, byChampion]) => [...byChampion.entries()].map(([championId, count]) => ({ role, championId, count })))
     .sort((left, right) => right.count - left.count || (ROLE_ORDER.get(left.role) ?? 99) - (ROLE_ORDER.get(right.role) ?? 99) || left.championId - right.championId);
-  for (const early of earlyBlindPicks.slice(0, 5)) {
+  for (const early of earlyBlindPicks.filter((entry) => !lockedChampionIds.has(entry.championId)).slice(0, 5)) {
     const candidates = ourCandidates.filter((candidate) => candidate.roles.includes(early.role));
     const ranked = candidates.map((candidate) => {
       const evidence = matrix.sameRole[`${early.role}:${candidate.championId}:${early.championId}`];
@@ -694,10 +711,16 @@ function buildRoleBriefs(
   opponentProfile: DraftApproachTeamProfile | undefined,
   matrix: PatchMatchupMatrix,
   meta: PatchMetaWindow,
+  lockedChampionIds: ReadonlySet<number> = new Set(),
 ): DraftApproachRoleBrief[] {
   return DRAFT_ROLES.map((role) => {
-    const ownPicks = rankedRolePicks(ownSignals, ownProfile, role);
-    const opponentPicks = rankedRolePicks(opponentSignals, opponentProfile, role);
+    const ownPicks = rankedRolePicks(ownSignals, ownProfile, role).filter((entry) => !lockedChampionIds.has(entry.championId));
+    const rankedOpponentPicks = rankedRolePicks(opponentSignals, opponentProfile, role);
+    const opponentPicks = rankedOpponentPicks.filter((entry) => !lockedChampionIds.has(entry.championId));
+    const primaryOpponentPick = rankedOpponentPicks[0];
+    const lockedComfort = primaryOpponentPick && lockedChampionIds.has(primaryOpponentPick.championId)
+      ? { championId: primaryOpponentPick.championId, picks: primaryOpponentPick.picks }
+      : undefined;
     const comparisons = opponentPicks.slice(0, 3).flatMap((opponentPick) => ownPicks.slice(0, 3).flatMap((ownPick) => {
       const evidence = matrix.sameRole[`${role}:${ownPick.championId}:${opponentPick.championId}`];
       if (!evidence || evidence.outcomeGames < 4 || evidence.championWinRate === null) return [];
@@ -720,6 +743,7 @@ function buildRoleBriefs(
       role,
       comfortChampionIds: opponentPicks.slice(0, 2).map(({ championId }) => championId),
       comfortPicks: opponentPicks.slice(0, 2).map(({ championId, picks }) => ({ championId, picks })),
+      ...(lockedComfort ? { lockedComfort } : {}),
       ...(counter ? { counter } : {}),
       ...(pressure ? { pressure } : {}),
     };
@@ -730,9 +754,12 @@ function buildDuoEvidence(
   games: readonly DraftScoutingGame[],
   teamId: string | undefined,
   profile: DraftApproachTeamProfile | undefined,
+  lockedChampionIds: ReadonlySet<number> = new Set(),
 ): DraftApproachDuoEvidence[] {
   if (!teamId) return [];
-  return [...buildTeamPoolSynergyIndex(games, teamId).values()].flatMap((pair) => {
+  return [...buildTeamPoolSynergyIndex(games, teamId).values()]
+    .filter((pair) => pair.championIds.every((championId) => !lockedChampionIds.has(championId)))
+    .flatMap((pair) => {
     const leftRoles = DRAFT_ROLES.filter((role) => roleEvidenceCount(profile, pair.championIds[0], role) > 0);
     const rightRoles = DRAFT_ROLES.filter((role) => roleEvidenceCount(profile, pair.championIds[1], role) > 0);
     const botSupport = leftRoles.includes('Bot') && rightRoles.includes('Support')
@@ -747,6 +774,8 @@ function buildDuoEvidence(
 
 function buildGamePlans(input: {
   coachingSide: TeamSide;
+  firstPickSide?: TeamSide;
+  lockedChampionIds?: ReadonlySet<number>;
   phaseOneBans: readonly DraftApproachBanCall[];
   ownSignals: TeamSignals;
   roleBriefs: readonly DraftApproachRoleBrief[];
@@ -755,9 +784,12 @@ function buildGamePlans(input: {
   championById: ReadonlyMap<number, Champion>;
 }): DraftApproachGamePlan[] {
   const { coachingSide, phaseOneBans, ownSignals, roleBriefs, ownDuoEvidence, opponentDuoEvidence, championById } = input;
+  const firstPickSide = input.firstPickSide ?? coachingSide;
+  const hasFirstPick = firstPickSide === coachingSide;
+  const locked = input.lockedChampionIds ?? new Set<number>();
   const sideLabel = coachingSide === 'blue' ? 'Blue Side' : 'Red Side';
   const ownPicks = [...ownSignals.picks.values()]
-    .filter((entry) => entry.currentCount + entry.previousCount > 0 && championById.has(entry.championId))
+    .filter((entry) => entry.currentCount + entry.previousCount > 0 && championById.has(entry.championId) && !locked.has(entry.championId))
     .sort((left, right) => right.count - left.count || right.currentCount - left.currentCount || left.championId - right.championId);
   const ownComfort = ownPicks.slice(0, 3).map(({ championId }) => championId);
   const priorityBans = phaseOneBans.slice(0, 2).map(({ championId }) => championId);
@@ -775,19 +807,28 @@ function buildGamePlans(input: {
   const duoBanIds = opponentDuo ? [...opponentDuo.championIds] : priorityBans;
   const matchupPickIds = bestCounter ? [bestCounter.ownChampionId] : ownComfort.slice(0, coachingSide === 'red' ? 2 : 1);
   const slotPlanRationale = coachingSide === 'blue'
-    ? 'Blue Side has first-pick control at B1. Start with a recorded comfort pick, then keep B4/B5 available for a same-role answer.'
-    : 'Red Side can answer with the R1/R2 pair. Secure recorded comfort there and preserve R5 for a confirmed lane counter.';
+    ? hasFirstPick
+      ? 'Blue Side has first-pick control at B1. Start with a recorded comfort pick, then keep B4/B5 available for a same-role answer.'
+      : 'Red Side picks first, so expect the opening comfort to be taken. Answer with a flexible B2/B3 pair and keep B4/B5 available for a same-role counter.'
+    : hasFirstPick
+      ? 'Red Side can answer with the R1/R2 pair. Secure recorded comfort there and preserve R5 for a confirmed lane counter.'
+      : 'Blue Side picks first, so expect the opening comfort to be gone. Answer with the R1/R2 pair and preserve R5 for a confirmed lane counter.';
+  const firstPickClause = coachingSide === 'blue'
+    ? hasFirstPick ? 'Take B1 for a recorded comfort before splitting your later lane answers.' : 'Let the first pick reveal a lane, then secure a flexible pair at B2/B3.'
+    : hasFirstPick ? 'Use R1/R2 to secure your own proven pairing and keep R5 open.' : 'Answer the B1 opener with a flexible R1/R2 pair and keep R5 open.';
   const poolPlanRationale = opponentDuo
-    ? `Their recorded ${opponentDuo.lanePair} pair, ${opponentDuo.championIds.map((id) => championById.get(id)?.name ?? 'an unmapped pick').join(' and ')}, was co-picked in ${opponentDuo.games.toFixed(1)} weighted completed games. Treat it as a preparation signal, not a causal result. ${coachingSide === 'blue' ? 'Take B1 for a recorded comfort before splitting your later lane answers.' : 'Use R1/R2 to secure your own proven pairing and keep R5 open.'}`
-    : `No repeated Bot–Support or Mid–Jungle pair clears the evidence threshold. Keep bans tied to individually repeated opponent picks instead. ${coachingSide === 'blue' ? 'Use B1 for a proven comfort.' : 'Use R1/R2 for a response pair and reserve R5.'}`;
+    ? `Their recorded ${opponentDuo.lanePair} pair, ${opponentDuo.championIds.map((id) => championById.get(id)?.name ?? 'an unmapped pick').join(' and ')}, was co-picked in ${opponentDuo.games.toFixed(1)} weighted completed games. Treat it as a preparation signal, not a causal result. ${firstPickClause}`
+    : `No repeated Bot–Support or Mid–Jungle pair clears the evidence threshold. Keep bans tied to individually repeated opponent picks instead. ${firstPickClause}`;
   const matchupPlanRationale = bestCounter
     ? `Your ${championById.get(bestCounter.ownChampionId)?.name ?? 'recorded pick'} has a normalized ${bestCounter.edgePp > 0 ? '+' : ''}${bestCounter.edgePp.toFixed(1)} percentage-point edge into ${championById.get(bestCounter.opponentChampionId)?.name ?? 'their comfort'} across ${bestCounter.outcomeGames} same-role outcomes.${coachingSide === 'red' ? ' Keep R5 open to secure that lane answer.' : ' Preserve a late pick slot if the draft allows it.'}`
     : bestComfort
-      ? `No same-role matchup has enough completed outcomes to support a counter claim. Build around your recorded ${bestComfort.role} comfort, then ${coachingSide === 'red' ? 'use R1/R2 to answer the revealed lanes and save R5 for a confirmed edge.' : 'use B1 for the proven comfort and preserve a later pick for the revealed lanes.'}`
-      : `No team pick history is available for a roster-matched recommendation yet; wait for confirmed records before naming a comfort or counter. ${coachingSide === 'red' ? 'Plan around the R1/R2 pair and keep R5 flexible.' : 'Use B1 only after confirmed comfort data is available.'}`;
+      ? `No same-role matchup has enough completed outcomes to support a counter claim. Build around your recorded ${bestComfort.role} comfort, then ${coachingSide === 'red' ? 'use R1/R2 to answer the revealed lanes and save R5 for a confirmed edge.' : hasFirstPick ? 'use B1 for the proven comfort and preserve a later pick for the revealed lanes.' : 'use B2/B3 for a flexible answer and preserve a later pick for the revealed lanes.'}`
+      : `No team pick history is available yet, so draft for flexibility instead of a named comfort: ${coachingSide === 'blue' ? hasFirstPick ? 'use B1 on the most flexible available champion and keep later slots open for the revealed lanes.' : 'let the first pick reveal a lane, then take a flexible B2/B3 pair and keep B4/B5 open.' : hasFirstPick ? 'secure a flexible R1/R2 pair and keep R5 open for the confirmed lane answer.' : 'answer the opener with a flexible R1/R2 pair and keep R5 open for the confirmed lane answer.'}`;
   return [
     {
-      title: coachingSide === 'blue' ? 'Plan 1: Use first-pick control' : 'Plan 1: Build the R1/R2 answer pair',
+      title: coachingSide === 'blue'
+        ? hasFirstPick ? 'Plan 1: Use first-pick control' : 'Plan 1: Answer the first pick at B2/B3'
+        : hasFirstPick ? 'Plan 1: Build the R1/R2 answer pair' : 'Plan 1: Answer B1 with the R1/R2 pair',
       sideLabel,
       phaseOneBanChampionIds: priorityBans,
       priorityPickChampionIds: firstPlanPicks,
@@ -875,14 +916,47 @@ function regionGames(games: readonly DraftScoutingGame[], league: string): Draft
   return games.filter((game) => game.event && new RegExp(`(?:^|[^A-Z0-9])${league}(?:$|[^A-Z0-9])`, 'i').test(game.event));
 }
 
+function tierOneTeamProfiles(
+  profiles: Readonly<Record<string, DraftApproachTeamProfile>> | undefined,
+  eligibleGameIds: ReadonlySet<string>,
+): Readonly<Record<string, DraftApproachTeamProfile>> {
+  return Object.fromEntries(Object.entries(profiles ?? {}).map(([teamId, profile]) => {
+    const championRoleGamesByGame = Object.fromEntries(Object.entries(profile.championRoleGamesByGame ?? {})
+      .filter(([gameId]) => eligibleGameIds.has(gameId)));
+    const championRoleGames: NonNullable<DraftApproachTeamProfile['championRoleGames']> = {};
+    for (const gameRoles of Object.values(championRoleGamesByGame)) {
+      for (const [rawChampionId, roles] of Object.entries(gameRoles)) {
+        const championId = Number(rawChampionId);
+        if (!Number.isSafeInteger(championId) || championId <= 0) continue;
+        const totals = championRoleGames[championId] ??= {};
+        for (const [role, count] of Object.entries(roles)) {
+          if (Number.isFinite(count) && count > 0) totals[role] = (totals[role] ?? 0) + count;
+        }
+      }
+    }
+    return [teamId, { championRoleGames, championRoleGamesByGame }];
+  }));
+}
+
 export function buildDraftApproachBoard(input: DraftApproachBoardInput): DraftApproachBoard {
   const { championById, coachingSide, selectedPatch, ourTeamId, opponentTeamId } = input;
-  const index = input.index;
-  const games = uniqueGames(index?.scoutingGames ?? []);
+  const firstPickSide = input.firstPickSide ?? coachingSide;
+  const lockedChampionIds = [...new Set((input.lockedChampionIds ?? []).filter((championId) => championById.has(championId)))].sort((l, r) => l - r);
+  const locked = new Set(lockedChampionIds);
+  const sourceIndex = input.index;
+  const games = uniqueGames(tierOneScoutingGames(sourceIndex?.scoutingGames));
+  const tierOnePatches = new Set(games.flatMap((game) => game.patch ? [normalizePatchKey(game.patch)] : []));
+  const index = sourceIndex ? {
+    ...sourceIndex,
+    scoutingGames: games,
+    patchesByRecency: sourceIndex.patchesByRecency.filter((patch) => tierOnePatches.has(normalizePatchKey(patch))),
+  } : undefined;
+  const eligibleGameIds = new Set(games.map((game) => game.gameId));
+  const teamProfiles = tierOneTeamProfiles(input.teamProfiles, eligibleGameIds);
   const selectedPatchLabel = normalizePatchKey(selectedPatch);
   const opponentSide: TeamSide = coachingSide === 'blue' ? 'red' : 'blue';
-  const ownProfile = ourTeamId ? input.teamProfiles?.[ourTeamId] : undefined;
-  const opponentProfile = opponentTeamId ? input.teamProfiles?.[opponentTeamId] : undefined;
+  const ownProfile = ourTeamId ? teamProfiles[ourTeamId] : undefined;
+  const opponentProfile = opponentTeamId ? teamProfiles[opponentTeamId] : undefined;
   const ownLadder = buildDraftApproachSampleLadder(index, ourTeamId, selectedPatchLabel, coachingSide, coachingSide);
   const opponentLadder = buildDraftApproachSampleLadder(index, opponentTeamId, selectedPatchLabel, opponentSide, opponentSide);
   const ownSignals = aggregateTeamSignals(ownLadder, ourTeamId);
@@ -897,13 +971,21 @@ export function buildDraftApproachBoard(input: DraftApproachBoardInput): DraftAp
   const regionalPatch = findMostRecentlyPopulatedPatch(regionalGames, selectedPatchLabel) ?? baselinePatch;
   const regionalMeta = patchMetaForCohort(regionalGames, index?.patchesByRecency ?? [], regionalPatch, league ? [league] : []);
   const globalMeta = patchMetaForCohort(games, index?.patchesByRecency ?? [], baselinePatch);
-  const rolePicks = scoutingRolePicksFromProfiles(input.teamProfiles ?? {});
+  const rolePicks = scoutingRolePicksFromProfiles(teamProfiles);
   const matchupMatrix = buildPatchMatchupMatrix(games, rolePicks);
   const feed = input.patchBalanceFeed ?? loadPatchBalanceFeed();
   const calibration = fitPatchImpactCalibration(games, feed);
   const selectedFeedEntry = lookupPatchBalanceEntry(feed, selectedPatchLabel);
   const earlierGames = games.filter((game) => comparePatchChronology(normalizePatchKey(game.patch), selectedPatchLabel) < 0);
   const priorReferencePatch = findMostRecentlyPopulatedPatch(earlierGames) ?? baselinePatch ?? selectedPatchLabel;
+  const exposureReferencePatches = [...new Set(games
+    .filter((game) => (parsePatchKey(normalizePatchKey(game.patch))?.year ?? 0) >= 2025
+      && comparePatchChronology(normalizePatchKey(game.patch), priorReferencePatch) <= 0)
+    .map((game) => normalizePatchKey(game.patch)))]
+    .filter(Boolean)
+    .sort(comparePatchChronology)
+    .slice(-3);
+  const itemBuildRates = buildPatchItemBuildRates(games, exposureReferencePatches);
   const cumulativePriorIds = new Set(Object.entries(feed)
     .filter(([feedPatch]) => comparePatchChronology(normalizePatchKey(feedPatch), selectedPatchLabel) <= 0
       && comparePatchChronology(normalizePatchKey(feedPatch), priorReferencePatch) > 0)
@@ -918,7 +1000,7 @@ export function buildDraftApproachBoard(input: DraftApproachBoardInput): DraftAp
     calibration,
     priorReferencePatch,
     selectedPatchLabel,
-    buildPatchExposureEvidence(baselineGames, rolePicks),
+    buildPatchExposureEvidence(baselineGames, rolePicks, itemBuildRates),
   );
   const directPatchImpacts = new Map<number, number>(Object.entries(priorInfluenceByChampion).map(([id, delta]) => [Number(id), delta]));
   for (const [championId, projection] of systemExposureByChampion) {
@@ -930,22 +1012,22 @@ export function buildDraftApproachBoard(input: DraftApproachBoardInput): DraftAp
     [...ownLadder.currentTeamGames, ...ownLadder.previousTeamGames],
     ourTeamId,
   );
-  const ourDuoEvidence = buildDuoEvidence(games, ourTeamId, ownProfile);
-  const opponentDuoEvidence = buildDuoEvidence(games, opponentTeamId, opponentProfile);
+  const ourDuoEvidence = buildDuoEvidence(games, ourTeamId, ownProfile, locked);
+  const opponentDuoEvidence = buildDuoEvidence(games, opponentTeamId, opponentProfile, locked);
   const ownCandidates = rankedTeamChampions(
     ownSignals, ownProfile, championById, regionalMeta, globalMeta, selectedPatchLabel, feed, calibration, priorReferencePatch,
     opponentSignals, opponentProfile, matchupMatrix, matchupRipples, systemExposureByChampion, ownSynergyIndex, ownLadder.currentTeamGames.length,
-  );
+  ).filter((candidate) => !locked.has(candidate.championId));
   const duoKeys = countOpponentDuos(baselineGames, opponentTeamId);
-  const phaseOneBans = buildBanCalls(opponentSignals, ownCandidates, opponentProfile, championById, globalMeta, selectedPatchLabel, feed, matchupMatrix, duoKeys, input.ourTeamName);
-  const openingOptions = makeOpeningOptions(ownCandidates, coachingSide, ownSynergyIndex);
+  const phaseOneBans = buildBanCalls(opponentSignals, ownCandidates, opponentProfile, championById, globalMeta, selectedPatchLabel, feed, matchupMatrix, duoKeys, input.ourTeamName, locked);
+  const openingOptions = makeOpeningOptions(ownCandidates, coachingSide, ownSynergyIndex, firstPickSide);
   const actualGameIds = new Set([...ownLadder.currentTeamGames, ...ownLadder.previousTeamGames].map(({ game }) => game.gameId));
   const selectedGames = games.filter((game) => actualGameIds.has(game.gameId));
   const ownBanHistory = phaseBanCounts(baselineGames, opponentTeamId, 1, 6);
   const phaseTwoBanHistory = phaseBanCounts(baselineGames, opponentTeamId, 13, 16);
   const earlyRoles = earlyPickRoleCounts(selectedGames.length ? selectedGames : baselineGames, opponentTeamId, opponentProfile);
-  const counters = buildCounterPivots(earlyRoles, ownCandidates, championById, globalMeta, matchupMatrix);
-  const roleBriefs = buildRoleBriefs(ownSignals, opponentSignals, ownProfile, opponentProfile, matchupMatrix, globalMeta);
+  const counters = buildCounterPivots(earlyRoles, ownCandidates, championById, globalMeta, matchupMatrix, locked);
+  const roleBriefs = buildRoleBriefs(ownSignals, opponentSignals, ownProfile, opponentProfile, matchupMatrix, globalMeta, locked);
   const sample: DraftApproachBoardSample = {
     selectedPatch: selectedPatchLabel,
     selectedPatchGames,
@@ -965,6 +1047,8 @@ export function buildDraftApproachBoard(input: DraftApproachBoardInput): DraftAp
     patchGapTo: selectedPatchLabel,
     calibrationMode: calibration.mode,
     calibrationPairedPatches: calibration.pairedPatchCount,
+    firstPickSide,
+    lockedChampionIds,
   };
   const topPicks = openingOptions[0]?.picks ?? [];
   const pairDamage = topPicks.map(({ contribution }) => contribution.damageProfile);
@@ -987,6 +1071,8 @@ export function buildDraftApproachBoard(input: DraftApproachBoardInput): DraftAp
   const expectedEnemyBans = enemyExpectedBans(ownBanHistory, ownCandidates);
   const gamePlans = buildGamePlans({
     coachingSide,
+    firstPickSide,
+    lockedChampionIds: locked,
     phaseOneBans,
     ownSignals,
     roleBriefs,
@@ -1037,7 +1123,7 @@ export function buildDraftApproachBoard(input: DraftApproachBoardInput): DraftAp
     },
     phaseOneBans,
     expectedEnemyBans,
-    opening: { side: coachingSide, slotLabel: coachingSide === 'blue' ? 'BLUE B1' : 'RED R1 + R2', options: openingOptions },
+    opening: { side: coachingSide, slotLabel: coachingSide === 'blue' ? (firstPickSide === 'blue' ? 'BLUE B1' : 'BLUE B2/B3') : 'RED R1 + R2', options: openingOptions },
     phaseTwo: {
       counters,
       predictedEnemyBans: phaseTwoBanHistory.slice(0, 5),

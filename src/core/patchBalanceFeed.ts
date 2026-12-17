@@ -1,4 +1,4 @@
-import { formatPatchLabel } from './patchMeta.ts';
+import { formatPatchLabel, normalizePatchKey, parsePatchKey } from './patchMeta.ts';
 
 export type PatchBalanceDirection = 'buff' | 'nerf' | 'rework' | 'system_buff' | 'system_nerf';
 export type PatchChangeType = 'base' | 'cooldown' | 'mechanic' | 'system' | 'minor';
@@ -54,14 +54,17 @@ function normalizeChangeType(value: PatchChangeType | undefined): PatchChangeTyp
 }
 
 function normalizeChampionPrior(prior: ChampionPatchPrior): ChampionPatchPrior | null {
-  if (!Number.isSafeInteger(prior.championId) || prior.championId <= 0 || !DIRECTION_SET.has(prior.direction)) return null;
+  if (!prior || typeof prior !== 'object' || !Number.isSafeInteger(prior.championId) || prior.championId <= 0
+    || !DIRECTION_SET.has(prior.direction) || typeof prior.coachTag !== 'string'
+    || !Number.isFinite(prior.impactScore)) return null;
   const coachTag = normalizeTag(prior.coachTag);
   if (!coachTag) return null;
   return { ...prior, impactScore: finiteImpact(prior.impactScore), coachTag, ...(normalizeChangeType(prior.changeType) ? { changeType: normalizeChangeType(prior.changeType) } : {}) };
 }
 
 function normalizeSystemShift(shift: PatchSystemShift): PatchSystemShift | null {
-  if (!['system_buff', 'system_nerf', 'rework'].includes(shift.direction)) return null;
+  if (!shift || typeof shift !== 'object' || !['system_buff', 'system_nerf', 'rework'].includes(shift.direction)
+    || typeof shift.coachTag !== 'string' || !Number.isFinite(shift.impactScore)) return null;
   const coachTag = normalizeTag(shift.coachTag);
   if (!coachTag) return null;
   const affectedChampionIds = [...new Set((shift.affectedChampionIds ?? []).filter((id) => Number.isSafeInteger(id) && id > 0))];
@@ -79,19 +82,63 @@ function normalizeSystemShift(shift: PatchSystemShift): PatchSystemShift | null 
   };
 }
 
+export interface PatchBalanceFeedValidationOptions {
+  knownChampionIds?: ReadonlySet<number>;
+  onWarning?: (message: string) => void;
+}
+
 /** Build a normalized, validated registry without mutating its source. */
-export function createPatchBalanceFeed(entries: Readonly<Record<string, PatchBalanceEntry>>): PatchBalanceFeed {
+export function createPatchBalanceFeed(
+  entries: Readonly<Record<string, PatchBalanceEntry>>,
+  options: PatchBalanceFeedValidationOptions = {},
+): PatchBalanceFeed {
   const normalized: Record<string, PatchBalanceEntry> = {};
+  const warn = (message: string) => (options.onWarning ?? console.warn)(`Patch balance feed: ${message}`);
   for (const [rawPatch, entry] of Object.entries(entries)) {
-    const patch = formatPatchLabel(rawPatch);
-    if (!patch) continue;
-    const champions = (entry?.champions ?? []).flatMap((prior) => {
+    const patch = normalizePatchKey(rawPatch);
+    if (!patch || !parsePatchKey(patch)) {
+      warn(`excluded unrecognized patch key ${JSON.stringify(rawPatch)}.`);
+      continue;
+    }
+    if (!entry || !Array.isArray(entry.champions)) {
+      warn(`excluded malformed entry for ${formatPatchLabel(rawPatch)}.`);
+      continue;
+    }
+    const champions = entry.champions.flatMap((prior) => {
       const clean = normalizeChampionPrior(prior);
-      return clean ? [clean] : [];
+      if (!clean) {
+        warn(`excluded an invalid champion change in ${patch}.`);
+        return [];
+      }
+      if (options.knownChampionIds && !options.knownChampionIds.has(clean.championId)) {
+        warn(`excluded unmapped champion id ${clean.championId} in ${patch}.`);
+        return [];
+      }
+      return [clean];
     });
-    const systemShifts = (entry?.systemShifts ?? []).flatMap((shift) => {
+    const systemShiftRows: readonly PatchSystemShift[] = Array.isArray(entry.systemShifts) ? entry.systemShifts : [];
+    if (entry.systemShifts !== undefined && !Array.isArray(entry.systemShifts)) {
+      warn(`ignored malformed system changes in ${patch}.`);
+    }
+    const systemShifts = systemShiftRows.flatMap((shift) => {
       const clean = normalizeSystemShift(shift);
-      return clean ? [clean] : [];
+      if (!clean) {
+        warn(`excluded an invalid system change in ${patch}.`);
+        return [];
+      }
+      const requestedChampionIds = shift.affectedChampionIds ?? [];
+      if (options.knownChampionIds && requestedChampionIds.length) {
+        const mappedChampionIds = requestedChampionIds.filter((championId) => options.knownChampionIds!.has(championId));
+        if (mappedChampionIds.length !== requestedChampionIds.length) {
+          warn(`removed unmapped champion ids from a system change in ${patch}.`);
+        }
+        if (!mappedChampionIds.length) {
+          warn(`excluded a system change with no mapped champions in ${patch}.`);
+          return [];
+        }
+        clean.affectedChampionIds = [...new Set(mappedChampionIds)];
+      }
+      return [clean];
     });
     const sourceUrl = entry?.sourceUrl?.startsWith('https://') ? entry.sourceUrl : undefined;
     normalized[patch] = {

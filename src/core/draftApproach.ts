@@ -203,6 +203,10 @@ interface DraftApproachInput {
   opponentTeamName?: string;
   coachedTeamName?: string;
   coachingSide?: TeamSide;
+  /** Champions locked by prior Fearless drafts in this series (context only). */
+  lockedChampionIds?: readonly number[];
+  /** Roles the coach set for champions in earlier drafts of this series (context only). */
+  priorRoleByChampion?: Readonly<Record<number, string>>;
   championById: ReadonlyMap<number, Champion>;
 }
 
@@ -727,6 +731,7 @@ function buildActionPlan(input: DraftApproachInput, values: {
     ? Object.values(patchByChampion)
       .filter((entry) => championById.has(entry.championId) && !bannedChampionIds.has(entry.championId))
       .filter((entry) => entry.patchTierLabel === 'Patch Power Pick' || entry.patchTierLabel === 'Meta Priority')
+      .filter((entry) => !(input.lockedChampionIds ?? []).includes(entry.championId))
       .filter((entry) => {
         const opponentCount = opponentPickCounts.get(entry.championId)?.count ?? 0;
         return opponentBrief.totalDrafts > 0 && opponentCount / opponentBrief.totalDrafts < 0.10;
@@ -887,8 +892,11 @@ function buildActionPlan(input: DraftApproachInput, values: {
 
 export function buildDraftApproach(input: DraftApproachInput): DraftApproachResult {
   const { opponentBrief, coachedTeamBrief, opponentProfile, coachedTeamProfile, championById } = input;
-  const opponentPicks = picksFromWindow(opponentBrief.topPicks, championById, opponentProfile, opponentBrief.gameIds);
-  const ownPicks = picksFromWindow(coachedTeamBrief.topPicks, championById, coachedTeamProfile, coachedTeamBrief.gameIds);
+  const locked = new Set(input.lockedChampionIds ?? []);
+  const opponentPicks = picksFromWindow(opponentBrief.topPicks, championById, opponentProfile, opponentBrief.gameIds)
+    .filter((entry) => !locked.has(entry.championId));
+  const ownPicks = picksFromWindow(coachedTeamBrief.topPicks, championById, coachedTeamProfile, coachedTeamBrief.gameIds)
+    .filter((entry) => !locked.has(entry.championId));
   const ownPickById = new Map(ownPicks.map((entry) => [entry.championId, entry]));
   const contestedPicks = opponentPicks.flatMap((opponent) => {
     const own = ownPickById.get(opponent.championId);
@@ -907,11 +915,16 @@ export function buildDraftApproach(input: DraftApproachInput): DraftApproachResu
     roles: observedRoleGames(coachedTeamProfile, entry.championId, coachedTeamBrief.gameIds).map(({ role }) => role),
   }));
   const flexOptions = priorityPicks.filter((entry) => entry.roles.length > 1).slice(0, 6);
-  const comfortBanTargets = comfortTargets(opponentProfile, input.opponentRoster, input.opponentPlayerHistory, championById);
-  const likelyBanPressure = mappedRates(opponentBrief.topBans, championById).slice(0, 5);
+  const comfortBanTargets = comfortTargets(opponentProfile, input.opponentRoster, input.opponentPlayerHistory, championById)
+    .filter((entry) => !locked.has(entry.championId))
+    .map((entry) => {
+      const priorRole = input.priorRoleByChampion?.[entry.championId];
+      return priorRole ? { ...entry, roles: [priorRole] } : entry;
+    });
+  const likelyBanPressure = mappedRates(opponentBrief.topBans, championById).filter((entry) => !locked.has(entry.championId)).slice(0, 5);
   const phaseOneBanPressure = banPressureByPhase(input.opponentScoutingGames ?? [], opponentBrief.teamId, 1, 6, championById);
   const phaseTwoBanPressure = banPressureByPhase(input.opponentScoutingGames ?? [], opponentBrief.teamId, 13, 16, championById);
-  const keyDenials = mappedRates(opponentBrief.topPicks, championById).slice(0, 6)
+  const keyDenials = mappedRates(opponentBrief.topPicks, championById).filter((entry) => !locked.has(entry.championId)).slice(0, 6)
     .map((entry) => ({ championId: entry.championId, count: entry.count, roles: observedRoleGames(opponentProfile, entry.championId, opponentBrief.gameIds).map(({ role }) => role) }));
   const recurringDuos = opponentBrief.commonDuos.filter((pair) => pair.championIds.every((id) => championById.has(id))).slice(0, 5);
   const opponentRoleEligibility = roleEligibility(opponentPicks);
@@ -957,7 +970,7 @@ export function buildDraftApproach(input: DraftApproachInput): DraftApproachResu
   const plan = buildActionPlan(input, { opponentPicks, ownPicks, priorityPicks, earlyPicks, comfortBanTargets, likelyBanPressure });
   const patchStrengthLeaders = input.patchMetaByChampion
     ? Object.values(input.patchMetaByChampion.champions)
-      .filter((entry) => entry.patchPickCount + entry.patchBanCount > 0)
+      .filter((entry) => entry.patchPickCount + entry.patchBanCount > 0 && !locked.has(entry.championId))
       .sort((left, right) => {
         const tierOrder: Record<PatchChampionMeta['patchTierLabel'], number> = {
           'Patch Power Pick': 0, 'Meta Priority': 1, 'Contested Staple': 2,

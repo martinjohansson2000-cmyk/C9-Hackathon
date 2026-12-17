@@ -1,25 +1,39 @@
-# Recommendation Engine V2 Migration Plan
+# Recommendation Engine V2: Status and Remaining Plan
+
+**Status checked:** 2026-12-17. This document distinguishes the implemented decision-support path from additional evaluation and research; it does not authorize a new scoring model or claim model calibration.
+
+See the [evidence-gated product roadmap](roadmap.md) for phase gates and the [live data-flow guide](how-draft-advice-uses-data.md) for current inputs and limits.
 
 ## Objective
 
-Promote the live champion-ranked lines into an explainable draft decision while preserving the current ranking equation, the established walk-forward evaluation, and all existing `.draft-lab/` artifacts and schemas. Existing recommendations remain callable through `planDraftScenarios`; new fields and diagnostics are additive.
+Keep the live heuristic decision explainable while preserving the existing ranking equation, evaluation targets, and `.draft-lab/` artifact schemas. The typed decision and explanation surface described below is already present; remaining work is to evaluate it responsibly, not to duplicate it or imply it predicts wins.
 
-## Proposed changes and safety rationale
+## Implementation status
 
-1. **Typed decision and intent object** — extract the current role/style/open-role interpretation from `DraftCoach` into a reusable `DraftDecision` builder. Keep the existing scenario array as the worker and UI compatibility surface; derive the decision from that array and the same catalog tags, so ranking and worker behavior do not change.
-2. **Evidence contribution ledger** — expose the exact weighted score terms already used by the planner. Pick contributions must sum to the current pick score, and ban contributions must sum to the current ban score. Keep descriptive evidence such as player comfort or specialty separate whenever it is not part of the score; never label it a scoring contribution or probability.
-3. **Recommendation stability report** — in the existing point-in-time heuristic replay, remove the lead candidate from legal availability, rerun the production ranker with the same historical inputs, and compare the next two alternatives with the original next two using Jaccard overlap. Report sensitivity by action type and draft phase; do not change calibration fitting, fold boundaries, or agreement metrics.
-4. **Error taxonomy and intent profiles** — extend the existing historical action evaluation to retain role/style comparability support and aggregate its already-computed held-out misses into taxonomy categories and role/style intent profiles. Label the target as agreement with observed professional actions; do not describe these as errors of the live coaching engine or strategic mistakes.
-5. **Coach UI** — present the typed decision intent, its legal alternatives, score-point contributions, evidence support, and stability summary in the existing live-draft surface. Keep sample confidence qualitative and explain that heuristic score points and stability are not probabilities.
-6. **Scouting boundary** — preserve scouting as a separate read-only analysis path; do not feed team tendencies, pair preferences, regional patterns, or scouting outputs into recommendation scores as part of this migration.
+| Area | Status | Current boundary |
+| --- | --- | --- |
+| Typed decision and intent | Implemented in `src/services/DraftDecisionEngine.ts` | `buildDraftDecision()` derives role/style intent, open responsibilities, diverse candidates, evidence, confidence metadata, and stability from the planner output. |
+| Evidence contributions | Implemented in planner and Coach surface | Contributions expose heuristic score points. Descriptive support and sample counts are not calibrated confidence or probabilities; do not imply an evidence ledger proves strategic value. |
+| Recommendation stability | Implemented in `DraftDecisionEngine` | The lead candidate is removed from legal availability and candidates are reranked. This is a point-in-time sensitivity diagnostic, not recommendation confidence, draft quality, or win probability. |
+| Coach presentation | Implemented in the existing Draft Room Coach surface | The live UI presents decision intent, candidates, evidence, and stability; it is not a separate Draft Review workspace. |
+| Error taxonomy and intent profiles | Offline evaluation/research | Reports describe agreement with observed professional actions and their defined comparability categories. They do not measure live-engine errors, coach intent, or strategic correctness. Review artifacts remain a separate human-review workflow. |
+| Scouting and recommendation inputs | Existing behavior; do not broaden implicitly | The planner consumes the histories/evidence documented in [how draft advice uses data](how-draft-advice-uses-data.md). This plan does not make the entire planner scouting-independent or authorize new scouting-derived score inputs; any such change needs its own evidence and evaluation decision. |
+
+## Remaining work
+
+- Preserve the current ranking equation and public call/worker compatibility. Do not rebuild fields or diagnostics that already exist in `DraftDecisionEngine` and the Coach surface.
+- Continue validating contribution-to-score parity, legal alternatives, and stability behavior with targeted tests when implementation work is separately authorized.
+- Keep walk-forward evaluation targets and denominators explicit. Compare reports only when source archive, cohort, dates, candidate catalog, configuration, and input artifacts match; retain provenance for each snapshot.
+- Use human review for defensibility, explanation usefulness, and failure examples. Keep the observed-action answer key separate until ratings are committed, and do not infer coach motives from actions or scores.
+- Treat any addition of new evidence sources, opponent response, outcome models, or score terms as a new, independently gated change under the [roadmap](roadmap.md).
 
 ## Validation strategy
 
-- Add unit tests for role/style intent selection, contribution-to-score parity, stability behavior for unchanged/changed alternative sets, and error-taxonomy comparability/denominators.
-- Run targeted Node tests, then `npm test` and `npm run build`.
-- Do not run GRID archive pipelines during implementation tests. Existing private reports and data artifacts are inputs only; archive evaluation remains an explicit operator workflow.
-- Confirm the existing walk-forward metric fields and cutoff descriptions remain unchanged, and review the diff for accidental edits to generated data.
+- For future code changes, test role/style intent selection, contribution-to-score parity, stability under changed alternatives, and error-taxonomy comparability/denominators as relevant to the change.
+- Run targeted tests and the required project checks for implementation changes; documentation-only edits do not require application builds or archive pipelines.
+- Do not run GRID archive pipelines as an incidental implementation test. Archive evaluation remains an explicit operator workflow; private reports and data artifacts are inputs only unless a run is explicitly requested.
+- Confirm evaluation fields/cutoffs retain their target definitions and review changes for accidental edits to generated or licensed data.
 
 ## Rollback boundary
 
-All changes are additive: remove the new decision builder/UI section or stop consuming the new diagnostic outputs to return to the existing planner and evaluation behavior. Existing artifacts are not deleted or rewritten by tests.
+The decision builder and Coach explanation are established live behavior. Any future change should remain additive and preserve planner compatibility; existing artifacts are not deleted or rewritten by tests. A documentation update does not change application behavior.
